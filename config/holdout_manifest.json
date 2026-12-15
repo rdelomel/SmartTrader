@@ -1,0 +1,136 @@
+{
+  "combined_sha256": "e5f24c4f1303b6fa6d0024d7e968a25fb1e5d5c26e40805008a81e49ae147120",
+  "files_sha256": {
+    "config/live_strategy.yaml": "9e0c409170d4246bce2da3d5ffd5fef406d835653fb1dcd492b3656a4c830f78",
+    "config/risk_limits.yaml": "0a6b84b6145b6eb65803e9468e73a00278df78c62594fff6d4eef15da1d34be9",
+    "src/core/costs.py": "120c5180a0a91e79f147d6a7b6c0e0dcf2911b3be9c0a6dfeb6c901ce51a192c",
+    "src/core/live_engine.py": "92e1779c6b8671b15b36ba84deb92290280857afce1035b2a963094b40c12da4",
+    "src/core/risk_governor.py": "e46ecca751d2b903e55fb17a27a380cb3eb0636085352b95b7a2ab6864eb4d29",
+    "src/core/strategies.py": "cb665d25d23041aff4e8178c9af79fb054e5bf13313f9a54b9ea7fef70ebc9e7"
+  },
+  "frozen_at": "2026-12-16",
+  "git_sha": "2c580fc0ecb71e14c09e8852c4ecb214e342ced3",
+  "judge_from": "2026-12-16",
+  "note": "Selection-adjusted note: the frozen set survived a search over thousands of configurations and manual pruning on out-of-sample data, so pre-freeze expectancy is upward-biased. Only post-freeze forward results count as evidence; do not re-select parameters on holdout data.",
+  "strategies": [
+    {
+      "allow_short": true,
+      "asset_class": "forex",
+      "params": {
+        "exit_ma": 3,
+        "lower": 28.198,
+        "max_bars": 6,
+        "rsi_n": 4,
+        "stop_atr": 3.71,
+        "trend_ema": 129,
+        "upper": 83.808
+      },
+      "probation": true,
+      "risk_pct": 0.209,
+      "strategy": "rsi_reversion",
+      "symbol": "AUD_USD",
+      "timeframe": "4h"
+    },
+    {
+      "allow_short": true,
+      "asset_class": "forex",
+      "params": {
+        "entry_n": 42,
+        "exit_n": 12,
+        "stop_atr": 4.621,
+        "trail_atr": 0.026,
+        "trend_ema": 75
+      },
+      "probation": true,
+      "risk_pct": 0.293,
+      "strategy": "donchian_trend",
+      "symbol": "NZD_USD",
+      "timeframe": "4h"
+    },
+    {
+      "allow_short": true,
+      "asset_class": "forex",
+      "params": {
+        "exit_ma": 14,
+        "lower": 25.051,
+        "max_bars": 12,
+        "rsi_n": 6,
+        "stop_atr": 3.789,
+        "trend_ema": 237,
+        "upper": 91.942
+      },
+      "probation": false,
+      "risk_pct": 0.21,
+      "strategy": "rsi_reversion",
+      "symbol": "USD_JPY",
+      "timeframe": "4h"
+    },
+    {
+      "allow_short": true,
+      "asset_class": "metals",
+      "params": {
+        "entry_n": 105,
+        "exit_n": 18,
+        "stop_atr": 3.838,
+        "trail_atr": 0.22,
+        "trend_ema": 111
+      },
+      "probation": false,
+      "risk_pct": 0.5,
+      "strategy": "donchian_trend",
+      "symbol": "XAU_USD",
+      "timeframe": "4h"
+    },
+    {
+      "allow_short": false,
+      "asset_class": "stocks",
+      "params": {
+        "entry_n": 120,
+        "exit_n": 17,
+        "stop_atr": 4.8,
+        "trail_atr": 0.026,
+        "trend_ema": 144
+      },
+      "probation": false,
+      "risk_pct": 0.207,
+      "strategy": "donchian_trend",
+      "symbol": "AAPL",
+      "timeframe": "1d"
+    },
+    {
+      "allow_short": false,
+      "asset_class": "stocks",
+      "params": {
+        "entry_n": 42,
+        "exit_n": 12,
+        "stop_atr": 4.621,
+        "trail_atr": 0.026,
+        "trend_ema": 75
+      },
+      "probation": true,
+      "risk_pct": 0.143,
+      "strategy": "donchian_trend",
+      "symbol": "MSFT",
+      "timeframe": "1d"
+    },
+    {
+      "allow_short": false,
+      "asset_class": "stocks",
+      "params": {
+        "exit_ma": 13,
+        "lower": 16.655,
+        "max_bars": 14,
+        "rsi_n": 2,
+        "stop_atr": 2.785,
+        "trend_ema": 177,
+        "upper": 92.929
+      },
+      "probation": false,
+      "risk_pct": 0.209,
+      "strategy": "rsi_reversion",
+      "symbol": "NVDA",
+      "timeframe": "1d"
+    }
+  ],
+  "version": 1
+}

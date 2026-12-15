@@ -16,7 +16,7 @@ sys.path.insert(0, ROOT)
 os.chdir(ROOT)
 
 from src.core.config_manager import ConfigManager  # noqa: E402
-from src.core.data import HistoryProvider  # noqa: E402
+from src.core.data import HistoryProvider, benchmark_daily_returns  # noqa: E402
 
 
 def _oanda_broker():
@@ -54,7 +54,12 @@ def main() -> None:
     )
     chosen, rejected = cm.select(results)
     previous = cm.load_live()
-    risks, estimate = cm.allocate(chosen, previous)
+    try:
+        spy = benchmark_daily_returns(provider, 'SPY')
+    except Exception as exc:  # benchmark is context, never block research
+        print(f'SPY benchmark unavailable ({exc}); cash benchmark only.')
+        spy = None
+    risks, estimate = cm.allocate(chosen, previous, benchmark_returns=spy if spy is not None and len(spy) else None)
 
     print(f'\n{len(results)} candidates tested, {len(chosen)} enabled.')
     for r in chosen:
@@ -64,7 +69,8 @@ def main() -> None:
               f'sharpe={o["sharpe"]:.2f}')
     print('\nPortfolio estimate (out-of-sample, after costs):')
     for k in ('avg_month_pct', 'median_month_pct', 'worst_month_pct', 'pct_positive_months',
-              'cagr_pct', 'max_drawdown_pct', 'sharpe', 'expected_open_risk_pct'):
+              'cagr_pct', 'max_drawdown_pct', 'sharpe', 'expected_open_risk_pct',
+              'benchmark_total_return_pct', 'excess_vs_benchmark_pct'):
         if k in estimate:
             print(f'  {k:24} {estimate[k]:8.2f}')
     print('  (5-10%/month target is not supported by these numbers unless avg_month_pct says so.)')

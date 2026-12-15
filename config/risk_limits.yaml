@@ -41,12 +41,14 @@ strategy_acceptance:
   min_pct_profitable_folds: 0.7
   max_oos_drawdown_pct_at_1pct_risk: 30.0
 
-# Holdout freeze (issue #8). A human sets frozen_at + judge_from (ISO dates)
-# when freezing the live strategy set; performance is then judged only on
-# data after judge_from (forward paper trading counts). Null = not frozen.
+# Holdout freeze (issue #8). Frozen 2026-12-16: performance is judged only on
+# data from judge_from onward (forward paper trading counts). The pinned
+# hashes live in config/holdout_manifest.json; any drift there means the
+# judged config is no longer the frozen config. See docs/holdout-protocol.md.
 holdout:
-  frozen_at: null
-  judge_from: null
+  frozen_at: '2026-12-16'
+  judge_from: '2026-12-16'
+  manifest: config/holdout_manifest.json
   note: "Judge frozen config only on post-freeze data; do not re-select on it."
 
 # Execution guards (issue #14).

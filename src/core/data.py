@@ -108,6 +108,22 @@ class HistoryProvider:
         return _clean(pd.concat(frames))
 
 
+def benchmark_daily_returns(provider=None, symbol: str = 'SPY', years: float = 13.0,
+                            loader=None) -> pd.Series:
+    """Daily buy-and-hold benchmark returns (default SPY) for metrics.summarize.
+
+    Uses the existing HistoryProvider (cache-first; Yahoo fallback, Alpaca-fed
+    cache if present). ``loader(symbol, asset_class, timeframe, years) -> OHLCV``
+    is injectable so tests/research can supply a synthetic series with no
+    network. Returns an empty Series when no data is available.
+    """
+    load = loader or (provider or HistoryProvider()).load
+    df = load(symbol, 'stocks', '1d', years)
+    if df is None or df.empty or 'close' not in df:
+        return pd.Series(dtype=float)
+    return df['close'].astype(float).pct_change().dropna()
+
+
 def latest_closed_bars(df: pd.DataFrame, timeframe: str, now: Optional[datetime] = None) -> pd.DataFrame:
     """Drops a trailing bar that has not closed yet (live use)."""
     if df.empty:

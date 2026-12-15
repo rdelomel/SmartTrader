@@ -175,7 +175,8 @@ class ConfigManager:
         frame = frame[(frame.index >= latest_start) & (frame.index <= earliest_end)]
         return frame.sum(axis=1)
 
-    def allocate(self, chosen: List[WalkForwardResult], previous: Optional[Dict] = None) -> Tuple[Dict[str, float], Dict]:
+    def allocate(self, chosen: List[WalkForwardResult], previous: Optional[Dict] = None,
+                 benchmark_returns: Optional[pd.Series] = None) -> Tuple[Dict[str, float], Dict]:
         pt, alloc = self.limits['per_trade'], self.limits['allocation']
         if not chosen:
             return {}, summarize(pd.Series(dtype=float))
@@ -207,7 +208,10 @@ class ConfigManager:
                 scaled['r'] = scaled['r'] * (risks[r.symbol] / RESEARCH_RISK_PCT)
                 trade_frames.append(scaled)
         all_trades = pd.concat(trade_frames) if trade_frames else None
-        estimate = summarize(self._portfolio_returns(chosen, risks), all_trades)
+        # SPY buy-and-hold benchmark (issue #8) when supplied by research;
+        # cash benchmark is always included by summarize().
+        estimate = summarize(self._portfolio_returns(chosen, risks), all_trades,
+                             benchmark_returns=benchmark_returns)
         estimate['expected_open_risk_pct'] = float(sum(r.exposure * risks[r.symbol] for r in chosen))
         return risks, estimate
 
