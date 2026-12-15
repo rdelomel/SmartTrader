@@ -4,6 +4,7 @@ from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse, JSONResponse
 from typing import Dict, List, Optional
 import json
+import pathlib
 from datetime import datetime
 import asyncio
 from ..data.brokers.base_broker import OrderSide
@@ -1214,6 +1215,21 @@ def _generate_unified_dashboard_html(report_data: Optional[Dict] = None) -> str:
     stale_text = (f'No trades since {str(last_trade_at)[:10]}. Metrics below may be stale '
                   f'— check the engine is running and reporting.' if _stale else '')
 
+    # Holdout status panel (issue #8): read freeze manifest if present;
+    # fall back to the recorded freeze date. Never invent live numbers.
+    holdout_frozen = '2026-12-16'
+    holdout_judge = '2026-12-16'
+    try:
+        for _cand in (pathlib.Path('config/holdout_manifest.json'),
+                      pathlib.Path(__file__).resolve().parents[2] / 'config' / 'holdout_manifest.json'):
+            if _cand.exists():
+                _man = json.loads(_cand.read_text())
+                holdout_frozen = str(_man.get('frozen_at') or holdout_frozen)
+                holdout_judge = str(_man.get('judge_from') or holdout_judge)
+                break
+    except Exception:
+        pass
+
     pnl_class = 'pos' if gnet >= 0 else 'neg'
     pf_class  = 'pos' if gpf  >= 1  else 'neg'
 
@@ -1224,156 +1240,196 @@ def _generate_unified_dashboard_html(report_data: Optional[Dict] = None) -> str:
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-<meta name="theme-color" content="#0a0e1a">
+<meta name="theme-color" content="#0b111e">
 <title>SmartTrader - Unified Dashboard</title>
-<link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
 <style>
 *,*::before,*::after{{margin:0;padding:0;box-sizing:border-box}}
 :root{{
-  --bg:#0a0e1a;
-  --surface:#0f1624;
-  --surface2:#131d2e;
-  --border:#1e2d45;
-  --border2:#243347;
-  --text:#e0e6f1;
-  --text2:#8898aa;
-  --text3:#4a5568;
-  --pos:#00e676;
-  --neg:#ff4d6d;
-  --warn:#f6ad55;
-  --blue:#4dabf7;
-  --purple:#7950f2;
-  --radius:12px;
+  --bg:#0b111e;
+  --bg-grad:#0e1626;
+  --surface:#111a2b;
+  --surface2:#162136;
+  --surface3:#1a2942;
+  --border:#22314d;
+  --border2:#2d4062;
+  --text:#e8edf6;
+  --text2:#a7b4c8;
+  --text3:#7c8da6;
+  --pos:#34d399;
+  --neg:#fb7185;
+  --warn:#fbbf24;
+  --accent:#38bdf8;
+  --accent-dim:rgba(56,189,248,.12);
+  --radius:14px;
+  --radius-sm:10px;
+  --shadow:0 10px 30px rgba(2,6,17,.35);
+  --shadow-sm:0 4px 14px rgba(2,6,17,.28);
 }}
-body{{font-family:'Inter',system-ui,sans-serif;background:var(--bg);color:var(--text);min-height:100vh;font-size:14px;line-height:1.5}}
-a{{color:var(--blue);text-decoration:none}}
+html{{scroll-behavior:smooth}}
+body{{font-family:'Inter',system-ui,-apple-system,sans-serif;background:radial-gradient(1200px 600px at 80% -10%,#16263f 0%,var(--bg) 55%);background-color:var(--bg);color:var(--text);min-height:100vh;font-size:14px;line-height:1.55;-webkit-font-smoothing:antialiased}}
+a{{color:var(--accent);text-decoration:none}}
+a:hover{{text-decoration:underline}}
+:focus-visible{{outline:2px solid var(--accent);outline-offset:2px;border-radius:4px}}
+::selection{{background:rgba(56,189,248,.35)}}
 
 /* = Topbar = */
 .topbar{{
-  background:var(--surface);border-bottom:1px solid var(--border);
-  padding:0 24px;height:56px;display:flex;align-items:center;
-  justify-content:space-between;position:sticky;top:0;z-index:200;
-  gap:16px;
+  background:rgba(13,20,35,.88);backdrop-filter:blur(10px);
+  border-bottom:1px solid var(--border);
+  padding:0 28px;height:62px;display:flex;align-items:center;
+  justify-content:space-between;position:sticky;top:0;z-index:200;gap:16px;
 }}
-.logo{{display:flex;align-items:center;gap:10px;font-size:17px;font-weight:700;letter-spacing:-.3px;color:var(--text)}}
+.logo{{display:flex;align-items:center;gap:11px;font-size:17px;font-weight:700;letter-spacing:-.02em;color:var(--text)}}
+.logo small{{display:block;font-size:10px;font-weight:500;letter-spacing:.14em;text-transform:uppercase;color:var(--text3)}}
 .logo-glyph{{
-  width:30px;height:30px;border-radius:8px;
-  background:linear-gradient(135deg,#4dabf7,#7950f2);
-  display:flex;align-items:center;justify-content:center;
-  font-size:16px;
+  width:34px;height:34px;border-radius:10px;flex-shrink:0;
+  background:linear-gradient(140deg,#38bdf8,#2563eb);
+  display:flex;align-items:center;justify-content:center;font-size:15px;color:#fff;
+  box-shadow:0 6px 16px rgba(37,99,235,.4);
 }}
-.live-pill.paper{{background:rgba(234,179,8,.15);border-color:rgba(234,179,8,.4);color:#eab308}}
-.live-pill.paper .live-dot{{background:#eab308;box-shadow:0 0 8px #eab308}}
 .live-pill{{
-  display:inline-flex;align-items:center;gap:6px;
-  background:rgba(0,230,118,.08);border:1px solid rgba(0,230,118,.2);
-  color:var(--pos);padding:3px 10px;border-radius:20px;font-size:11px;font-weight:600;
+  display:inline-flex;align-items:center;gap:7px;
+  background:rgba(52,211,153,.1);border:1px solid rgba(52,211,153,.35);
+  color:var(--pos);padding:5px 14px;border-radius:999px;
+  font-size:11px;font-weight:700;letter-spacing:.12em;text-transform:uppercase;
 }}
-.live-dot{{width:6px;height:6px;background:var(--pos);border-radius:50%;animation:blink 1.6s ease-in-out infinite}}
-@keyframes blink{{0%,100%{{opacity:1;transform:scale(1)}}50%{{opacity:.4;transform:scale(.7)}}}}
-.topbar-right{{display:flex;align-items:center;gap:12px}}
-#lastUpdate{{color:var(--text2);font-size:12px;min-width:130px;text-align:right}}
+.live-pill.paper{{background:rgba(251,191,36,.1);border-color:rgba(251,191,36,.45);color:var(--warn)}}
+.live-pill.paper .live-dot{{background:var(--warn);box-shadow:0 0 8px var(--warn)}}
+.live-dot{{width:7px;height:7px;background:var(--pos);border-radius:50%;animation:blink 1.8s ease-in-out infinite}}
+@keyframes blink{{0%,100%{{opacity:1;transform:scale(1)}}50%{{opacity:.45;transform:scale(.72)}}}}
+.topbar-right{{display:flex;align-items:center;gap:14px}}
+#lastUpdate{{color:var(--text3);font-size:12px;min-width:130px;text-align:right;font-variant-numeric:tabular-nums}}
 .btn-sm{{
-  background:var(--surface2);border:1px solid var(--border);
-  color:var(--text2);padding:5px 14px;border-radius:7px;cursor:pointer;
-  font-size:12px;font-weight:500;font-family:inherit;transition:all .15s;
+  background:var(--surface2);border:1px solid var(--border);color:var(--text2);
+  padding:7px 16px;border-radius:8px;cursor:pointer;font-size:12px;font-weight:600;
+  font-family:inherit;transition:border-color .15s,color .15s,background .15s;min-height:34px;
 }}
-.btn-sm:hover{{border-color:var(--border2);color:var(--text)}}
+.btn-sm:hover{{border-color:var(--border2);color:var(--text);background:var(--surface3)}}
 
 /* = Layout = */
-.main{{padding:24px;max-width:1440px;margin:0 auto}}
+.main{{padding:28px;max-width:1440px;margin:0 auto}}
+.page-head{{margin-bottom:20px}}
+.page-head h1{{font-size:22px;font-weight:700;letter-spacing:-.02em}}
+.page-head p{{color:var(--text2);font-size:13px;margin-top:3px;max-width:720px}}
+.section-label{{font-size:11px;font-weight:700;letter-spacing:.14em;text-transform:uppercase;color:var(--text3);margin:26px 2px 12px;display:flex;align-items:center;gap:10px}}
+.section-label::after{{content:'';flex:1;height:1px;background:var(--border)}}
+.section-label:first-of-type{{margin-top:4px}}
 
 /* = Tabs = */
 .tab-nav{{
-  display:flex;gap:2px;background:var(--surface);border:1px solid var(--border);
-  border-radius:9px;padding:3px;width:fit-content;margin-bottom:24px;
+  display:flex;gap:3px;background:var(--surface);border:1px solid var(--border);
+  border-radius:11px;padding:4px;width:fit-content;margin-bottom:24px;box-shadow:var(--shadow-sm);
 }}
 .tab-btn{{
-  padding:7px 22px;border:none;background:transparent;color:var(--text2);
-  font-size:13px;font-weight:500;cursor:pointer;border-radius:7px;
-  transition:all .15s;font-family:inherit;
+  padding:8px 24px;border:none;background:transparent;color:var(--text2);
+  font-size:13px;font-weight:600;cursor:pointer;border-radius:8px;
+  transition:background .15s,color .15s;font-family:inherit;min-height:36px;
 }}
 .tab-btn:hover{{color:var(--text)}}
-.tab-btn.active{{background:var(--surface2);color:var(--blue);box-shadow:0 1px 4px rgba(0,0,0,.4)}}
-.tab-pane{{display:none}}.tab-pane.active{{display:block}}
+.tab-btn.active{{background:var(--accent-dim);color:var(--accent);box-shadow:inset 0 0 0 1px rgba(56,189,248,.35)}}
+.tab-pane{{display:none}}.tab-pane.active{{display:block;animation:fadein .25s ease}}
+@keyframes fadein{{from{{opacity:0;transform:translateY(4px)}}to{{opacity:1;transform:none}}}}
 
 /* = Cards = */
 .card{{
-  background:var(--surface);border:1px solid var(--border);
-  border-radius:var(--radius);padding:20px 24px;margin-bottom:20px;
+  background:linear-gradient(180deg,var(--surface2),var(--surface));
+  border:1px solid var(--border);border-radius:var(--radius);
+  padding:22px 24px;margin-bottom:20px;box-shadow:var(--shadow-sm);
 }}
 .card-hdr{{
-  font-size:12px;font-weight:600;color:var(--text2);text-transform:uppercase;
-  letter-spacing:.7px;margin-bottom:18px;display:flex;align-items:center;
-  justify-content:space-between;
+  font-size:12px;font-weight:700;color:var(--text);text-transform:uppercase;
+  letter-spacing:.09em;margin-bottom:18px;display:flex;align-items:center;
+  justify-content:space-between;gap:12px;flex-wrap:wrap;
 }}
-.card-hdr span{{font-weight:400;font-size:11px;text-transform:none;letter-spacing:0}}
+.card-hdr span{{font-weight:500;font-size:11px;text-transform:none;letter-spacing:0;color:var(--text3)}}
 
 /* = Metric grid = */
 .mrow{{display:grid;grid-template-columns:repeat(6,1fr);gap:14px;margin-bottom:14px}}
 @media(max-width:1100px){{.mrow{{grid-template-columns:repeat(3,1fr)}}}}
 @media(max-width:640px){{.mrow{{grid-template-columns:repeat(2,1fr)}}}}
 .mc{{
-  background:var(--surface2);border:1px solid var(--border);border-radius:10px;
-  padding:14px 16px;transition:border-color .2s,transform .15s;cursor:default;
+  background:linear-gradient(180deg,var(--surface2),var(--surface));
+  border:1px solid var(--border);border-radius:var(--radius-sm);
+  padding:16px 18px;transition:border-color .2s,transform .15s;cursor:default;
+  box-shadow:var(--shadow-sm);
 }}
 .mc:hover{{border-color:var(--border2);transform:translateY(-1px)}}
-.mc.warn-state{{border-color:rgba(246,173,85,.3);background:rgba(246,173,85,.04)}}
-.mc-lbl{{font-size:10px;font-weight:600;color:var(--text3);text-transform:uppercase;letter-spacing:.8px;margin-bottom:7px}}
-.mc-val{{font-size:21px;font-weight:700;font-variant-numeric:tabular-nums;color:var(--text)}}
+.mc.warn-state{{border-color:rgba(251,191,36,.45);background:linear-gradient(180deg,rgba(251,191,36,.07),var(--surface))}}
+.mc-lbl{{font-size:10px;font-weight:700;color:var(--text3);text-transform:uppercase;letter-spacing:.11em;margin-bottom:8px}}
+.mc-val{{font-size:22px;font-weight:700;letter-spacing:-.01em;font-variant-numeric:tabular-nums;color:var(--text)}}
+.mc-sub{{font-size:11px;color:var(--text3);margin-top:4px}}
 .pos{{color:var(--pos)!important}}.neg{{color:var(--neg)!important}}.warn{{color:var(--warn)!important}}
 .muted{{color:var(--text2)!important}}
+
+/* = Holdout / cost-drift panels = */
+.panel-grid{{display:grid;grid-template-columns:1fr 1fr;gap:20px;margin-bottom:20px}}
+@media(max-width:900px){{.panel-grid{{grid-template-columns:1fr}}}}
+.panel-grid .card{{margin-bottom:0}}
+.kv{{display:grid;grid-template-columns:auto 1fr;gap:7px 18px;font-size:13px}}
+.kv dt{{color:var(--text3);font-weight:500}}
+.kv dd{{color:var(--text);font-weight:600;text-align:right;font-variant-numeric:tabular-nums}}
+.panel-note{{color:var(--text2);font-size:12px;margin-top:14px;line-height:1.6}}
+.status-chip{{display:inline-flex;align-items:center;gap:6px;padding:3px 11px;border-radius:999px;font-size:10px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;background:rgba(251,191,36,.1);border:1px solid rgba(251,191,36,.4);color:var(--warn)}}
+.status-chip.ok{{background:rgba(52,211,153,.1);border-color:rgba(52,211,153,.4);color:var(--pos)}}
+.drift-row{{display:flex;justify-content:space-between;gap:12px;padding:9px 0;border-bottom:1px solid rgba(34,49,77,.6);font-size:13px;font-variant-numeric:tabular-nums}}
+.drift-row:last-child{{border-bottom:none}}
+.drift-row .dr-meta{{color:var(--text3);font-size:11px}}
 
 /* = 2-col = */
 .grid2{{display:grid;grid-template-columns:2fr 1fr;gap:20px}}
 @media(max-width:1024px){{.grid2{{grid-template-columns:1fr}}}}
 
 /* = Tables = */
-.tbl-wrap{{overflow-x:auto;-webkit-overflow-scrolling:touch}}
-table{{width:100%;border-collapse:collapse;font-size:13px}}
+.tbl-wrap{{overflow-x:auto;-webkit-overflow-scrolling:touch;border-radius:8px}}
+table{{width:100%;border-collapse:collapse;font-size:13px;font-variant-numeric:tabular-nums}}
 thead th{{
-  padding:9px 14px;text-align:left;font-size:10px;font-weight:600;
-  color:var(--text3);text-transform:uppercase;letter-spacing:.6px;
-  border-bottom:1px solid var(--border);white-space:nowrap;
+  padding:10px 14px;text-align:left;font-size:10px;font-weight:700;
+  color:var(--text3);text-transform:uppercase;letter-spacing:.09em;
+  border-bottom:1px solid var(--border);white-space:nowrap;background:rgba(11,17,30,.35);
 }}
-tbody tr{{border-bottom:1px solid rgba(30,45,69,.5);transition:background .12s}}
-tbody tr:hover{{background:rgba(31,45,70,.4)}}
-tbody td{{padding:11px 14px;color:var(--text)}}
+thead th:first-child{{border-radius:8px 0 0 0}}
+thead th:last-child{{border-radius:0 8px 0 0}}
+tbody tr{{border-bottom:1px solid rgba(34,49,77,.55);transition:background .12s}}
+tbody tr:hover{{background:rgba(56,189,248,.045)}}
+tbody td{{padding:12px 14px;color:var(--text);vertical-align:middle}}
 tbody tr:last-child{{border-bottom:none}}
-.sym{{font-weight:600;font-size:13px}}
+.sym{{font-weight:700;font-size:13px;letter-spacing:.01em}}
 .mono{{font-variant-numeric:tabular-nums;font-size:13px}}
+.empty-cell{{text-align:center;padding:34px 20px;color:var(--text3)}}
 
-/* Mobile position cards (hide wide table on phones) */
+/* Mobile position cards */
 #posCards{{display:none;flex-direction:column;gap:10px}}
 .pos-card{{
-  background:var(--surface2);border:1px solid var(--border);border-radius:10px;
-  padding:12px 14px;display:flex;flex-direction:column;gap:10px;
+  background:var(--surface2);border:1px solid var(--border);border-radius:var(--radius-sm);
+  padding:14px 16px;display:flex;flex-direction:column;gap:12px;
 }}
 .pos-card-top{{display:flex;align-items:center;justify-content:space-between;gap:10px}}
-.pos-card-meta{{display:grid;grid-template-columns:1fr 1fr;gap:8px 12px}}
+.pos-card-meta{{display:grid;grid-template-columns:1fr 1fr;gap:9px 12px}}
 .pos-card-meta div{{display:flex;flex-direction:column;gap:2px}}
-.pos-card-meta .lbl{{font-size:10px;color:var(--text3);text-transform:uppercase;letter-spacing:.5px}}
+.pos-card-meta .lbl{{font-size:10px;color:var(--text3);text-transform:uppercase;letter-spacing:.07em}}
 .pos-card-meta .val{{font-size:13px;font-variant-numeric:tabular-nums}}
 .pos-card-actions{{display:flex;justify-content:flex-end}}
-.pos-card-actions .btn-close-pos{{min-height:40px;padding:8px 16px;font-size:13px;width:100%}}
+.pos-card-actions .btn-close-pos{{min-height:42px;padding:9px 16px;font-size:13px;width:100%}}
 
 @media(max-width:720px){{
   #posTableWrap{{display:none}}
   #posCards{{display:flex}}
-  .card{{padding:14px 14px}}
-  .main{{padding:14px;padding-bottom:max(16px,env(safe-area-inset-bottom))}}
-  .topbar{{padding:0 12px;height:52px}}
+  .card{{padding:16px}}
+  .main{{padding:16px;padding-bottom:max(18px,env(safe-area-inset-bottom))}}
+  .topbar{{padding:0 14px;height:56px}}
+  .logo small{{display:none}}
   #lastUpdate{{display:none}}
   .chart-wrap{{height:200px;min-height:180px}}
   .chart-wrap2{{height:220px}}
-  .grid2{{gap:14px}}
-  /* Equity first on mobile — chart is easier above a long position list */
+  .grid2{{gap:14px;display:flex;flex-direction:column}}
   .grid2 .card:nth-child(2){{order:-1}}
-  .grid2{{display:flex;flex-direction:column}}
-  .mc-val{{font-size:17px}}
-  .tab-nav{{width:100%;}}
-  .tab-btn{{flex:1;text-align:center;padding:8px 10px}}
+  .mc-val{{font-size:18px}}
+  .mc{{padding:13px 14px}}
+  .tab-nav{{width:100%}}
+  .tab-btn{{flex:1;text-align:center;padding:9px 10px}}
+  .page-head h1{{font-size:19px}}
 }}
 @media(max-width:400px){{
   .pos-card-meta{{grid-template-columns:1fr}}
@@ -1383,60 +1439,63 @@ tbody tr:last-child{{border-bottom:none}}
 /* = Badges = */
 .badge{{
   display:inline-flex;align-items:center;gap:4px;
-  padding:2px 8px;border-radius:20px;font-size:10px;font-weight:700;
-  text-transform:uppercase;letter-spacing:.4px;white-space:nowrap;
+  padding:3px 9px;border-radius:999px;font-size:10px;font-weight:700;
+  text-transform:uppercase;letter-spacing:.06em;white-space:nowrap;
 }}
-.badge-buy{{background:rgba(0,230,118,.12);color:var(--pos);border:1px solid rgba(0,230,118,.2)}}
-.badge-sell{{background:rgba(255,77,109,.12);color:var(--neg);border:1px solid rgba(255,77,109,.2)}}
-.badge-synced{{background:rgba(74,85,104,.15);color:var(--text3);border:1px solid var(--border);font-size:9px}}
-.badge-agent{{background:rgba(0,230,118,.12);color:#00e676;border:1px solid rgba(0,230,118,.35);font-size:9px}}
-.badge-warn{{background:rgba(246,173,85,.1);color:var(--warn);border:1px solid rgba(246,173,85,.2)}}
+.badge-buy{{background:rgba(52,211,153,.12);color:var(--pos);border:1px solid rgba(52,211,153,.3)}}
+.badge-sell{{background:rgba(251,113,133,.12);color:var(--neg);border:1px solid rgba(251,113,133,.3)}}
+.badge-synced{{background:rgba(124,141,166,.14);color:var(--text3);border:1px solid var(--border);font-size:9px}}
+.badge-agent{{background:var(--accent-dim);color:var(--accent);border:1px solid rgba(56,189,248,.35);font-size:9px}}
+.badge-warn{{background:rgba(251,191,36,.1);color:var(--warn);border:1px solid rgba(251,191,36,.3)}}
+.ppos{{color:var(--pos);font-weight:700}}.pneg{{color:var(--neg);font-weight:700}}.pzero{{color:var(--text3)}}
 
-/* P&L colors in tables */
-.ppos{{color:var(--pos);font-weight:600}}.pneg{{color:var(--neg);font-weight:600}}.pzero{{color:var(--text3)}}
+/* = Skip-reason chips = */
+#skipBody{{display:flex;flex-wrap:wrap;gap:8px;color:var(--text3);font-size:12px}}
+.skip-chip{{background:var(--surface2);border:1px solid var(--border);border-radius:999px;padding:6px 13px;color:var(--text2)}}
+.skip-chip strong{{color:var(--text);font-variant-numeric:tabular-nums}}
 
 /* = Close btn = */
 .btn-close-pos{{
-  background:rgba(255,77,109,.08);border:1px solid rgba(255,77,109,.25);
-  color:var(--neg);padding:4px 12px;border-radius:6px;cursor:pointer;
-  font-size:11px;font-weight:600;font-family:inherit;transition:all .15s;
+  background:rgba(251,113,133,.08);border:1px solid rgba(251,113,133,.3);
+  color:var(--neg);padding:5px 13px;border-radius:7px;cursor:pointer;
+  font-size:11px;font-weight:700;font-family:inherit;transition:background .15s;min-height:30px;
 }}
-.btn-close-pos:hover{{background:rgba(255,77,109,.16)}}
+.btn-close-pos:hover{{background:rgba(251,113,133,.17)}}
 .btn-close-pos:disabled{{opacity:.35;cursor:not-allowed}}
 
 /* = Chart = */
-.chart-wrap{{position:relative;height:230px}}
+.chart-wrap{{position:relative;height:240px}}
 
-/* = Info banner = */
+/* = Banners = */
 .info-banner{{
-  background:rgba(77,171,247,.06);border:1px solid rgba(77,171,247,.18);
-  border-radius:8px;padding:10px 14px;font-size:12px;color:var(--text2);
-  margin-bottom:16px;display:flex;gap:10px;align-items:flex-start;
+  background:var(--accent-dim);border:1px solid rgba(56,189,248,.3);
+  border-radius:var(--radius-sm);padding:13px 16px;font-size:13px;color:var(--text2);
+  margin-bottom:18px;display:flex;gap:11px;align-items:flex-start;line-height:1.55;
 }}
-.info-banner .ib-icon{{color:var(--blue);font-size:14px;flex-shrink:0;margin-top:1px}}
-.warn-banner{{background:rgba(246,173,85,.08);border-color:rgba(246,173,85,.35);color:var(--text)}}
+.info-banner .ib-icon{{color:var(--accent);font-size:15px;flex-shrink:0;margin-top:1px}}
+.warn-banner{{background:rgba(251,191,36,.09);border-color:rgba(251,191,36,.45);color:var(--text);box-shadow:var(--shadow-sm)}}
 .warn-banner .ib-icon{{color:var(--warn)}}
 
 /* = Reports tab = */
 .rpt-grid{{display:grid;grid-template-columns:repeat(4,1fr);gap:14px;margin-bottom:20px}}
 @media(max-width:900px){{.rpt-grid{{grid-template-columns:repeat(2,1fr)}}}}
 .rpt-card{{
-  background:var(--surface2);border:1px solid var(--border);border-radius:10px;
-  padding:16px;text-align:center;
+  background:linear-gradient(180deg,var(--surface2),var(--surface));
+  border:1px solid var(--border);border-radius:var(--radius-sm);
+  padding:18px 14px;text-align:center;box-shadow:var(--shadow-sm);
 }}
-.rpt-card .rc-val{{font-size:20px;font-weight:700;margin-bottom:4px}}
-.rpt-card .rc-lbl{{font-size:10px;color:var(--text3);text-transform:uppercase;letter-spacing:.7px}}
-.rpt-section{{margin-bottom:24px}}
-.rpt-section h3{{font-size:13px;font-weight:600;color:var(--text2);text-transform:uppercase;letter-spacing:.6px;margin-bottom:12px;padding-bottom:8px;border-bottom:1px solid var(--border)}}
-.rpt-tbl thead th{{background:transparent;color:var(--text3)}}
-.rpt-tbl tbody tr:hover{{background:rgba(31,45,70,.4)}}
-.chart-wrap2{{position:relative;height:280px}}
+.rpt-card .rc-val{{font-size:21px;font-weight:700;margin-bottom:5px;font-variant-numeric:tabular-nums;letter-spacing:-.01em}}
+.rpt-card .rc-lbl{{font-size:10px;color:var(--text3);text-transform:uppercase;letter-spacing:.1em;font-weight:600}}
+.rpt-section{{margin-bottom:20px}}
+.rpt-section h3{{font-size:12px;font-weight:700;color:var(--text);text-transform:uppercase;letter-spacing:.09em;margin-bottom:14px;padding-bottom:10px;border-bottom:1px solid var(--border)}}
+.chart-wrap2{{position:relative;height:290px}}
 
 /* = Scrollbar = */
-::-webkit-scrollbar{{width:5px;height:5px}}
-::-webkit-scrollbar-track{{background:var(--bg)}}
+::-webkit-scrollbar{{width:6px;height:6px}}
+::-webkit-scrollbar-track{{background:transparent}}
 ::-webkit-scrollbar-thumb{{background:var(--border2);border-radius:3px}}
 ::-webkit-scrollbar-thumb:hover{{background:var(--text3)}}
+@media(prefers-reduced-motion:reduce){{*{{animation:none!important;transition:none!important}}}}
 </style>
 </head>
 <body>
@@ -1444,8 +1503,8 @@ tbody tr:last-child{{border-bottom:none}}
 <!-- = Top bar = -->
 <header class="topbar">
   <div class="logo">
-    <div class="logo-glyph">&#9650;</div>
-    SmartTrader
+    <div class="logo-glyph" aria-hidden="true">&#9650;</div>
+    <div>SmartTrader<small>Automated trading monitor</small></div>
   </div>
   <div class="live-pill" id="mode-pill"><div class="live-dot"></div><span id="mode-label">…</span></div>
   <div class="topbar-right">
@@ -1455,6 +1514,11 @@ tbody tr:last-child{{border-bottom:none}}
 </header>
 
 <main class="main">
+
+<div class="page-head">
+  <h1>Trading overview</h1>
+  <p>Account, performance and risk at a glance. Paper results are forward evidence only from the holdout freeze; stale or thin data is flagged, never hidden.</p>
+</div>
 
 <!-- = Tab nav = -->
 <div class="tab-nav" role="tablist" aria-label="Dashboard sections">
@@ -1470,7 +1534,7 @@ tbody tr:last-child{{border-bottom:none}}
     <div id="staleBannerText">{stale_text}</div>
   </div>
 
-  <!-- Row 1: Core financials -->
+  <h2 class="section-label">Account</h2>
   <div class="mrow">
     <div class="mc"><div class="mc-lbl">Equity</div><div class="mc-val" id="mEquity">&mdash;</div></div>
     <div class="mc"><div class="mc-lbl">Balance</div><div class="mc-val" id="mBalance">&mdash;</div></div>
@@ -1479,7 +1543,7 @@ tbody tr:last-child{{border-bottom:none}}
     <div class="mc"><div class="mc-lbl">Unrealized P&amp;L</div><div class="mc-val" id="mUnrealizedPnl">&mdash;</div></div>
     <div class="mc"><div class="mc-lbl">Sharpe Ratio</div><div class="mc-val" id="mSharpe">&mdash;</div></div>
   </div>
-  <!-- Row 2: Trade stats -->
+  <h2 class="section-label">Performance &amp; risk</h2>
   <div class="mrow">
     <div class="mc" id="mcWin"><div class="mc-lbl">Win Rate</div><div class="mc-val" id="mWinRate">&mdash;</div></div>
     <div class="mc" id="mcLoss"><div class="mc-lbl">Loss Rate</div><div class="mc-val" id="mLossRate">&mdash;</div></div>
@@ -1489,6 +1553,26 @@ tbody tr:last-child{{border-bottom:none}}
     <div class="mc"><div class="mc-lbl">Data Integrity</div><div class="mc-val" id="mIntegrity">&mdash;</div></div>
   </div>
 
+  <h2 class="section-label">Evidence &amp; execution</h2>
+  <div class="panel-grid">
+    <section class="card" aria-labelledby="holdoutTitle">
+      <div class="card-hdr"><span id="holdoutTitle">Holdout status</span><span class="status-chip">Insufficient data</span></div>
+      <dl class="kv">
+        <dt>Frozen</dt><dd>{holdout_frozen}</dd>
+        <dt>Judge from</dt><dd>{holdout_judge}</dd>
+        <dt>Minimum sample</dt><dd>50 forward trades</dd>
+        <dt>Minimum window</dt><dd>3 months</dd>
+        <dt>Benchmarks</dt><dd>Cash &amp; SPY</dd>
+      </dl>
+      <p class="panel-note">Strategy and parameters are frozen. Only post-freeze paper trades count as evidence; no verdict until the sample and window gates are met.</p>
+    </section>
+    <section class="card" aria-labelledby="driftTitle">
+      <div class="card-hdr"><span id="driftTitle">Execution cost drift</span><span>realised vs model</span></div>
+      <div id="costDriftBody"><p class="panel-note" style="margin-top:0">Loading execution costs&hellip;</p></div>
+    </section>
+  </div>
+
+  <h2 class="section-label">Positions &amp; equity</h2>
   <!-- Positions + Chart -->
   <div class="grid2">
     <div class="card">
@@ -1507,6 +1591,7 @@ tbody tr:last-child{{border-bottom:none}}
     </div>
   </div>
 
+  <h2 class="section-label">Activity</h2>
   <!-- Recent Trades -->
   <div class="card">
     <div class="card-hdr">Recent Trades <span>Agent fills only</span></div>
@@ -1524,8 +1609,8 @@ tbody tr:last-child{{border-bottom:none}}
 
   <!-- Why no trades? -->
   <div class="card" id="skipCard">
-    <div class="card-hdr">Skip reasons <span>why signals did not become orders</span></div>
-    <div id="skipBody" style="display:flex;flex-wrap:wrap;gap:8px;color:var(--text3);font-size:12px">Waiting for agent loop...</div>
+    <div class="card-hdr">Trade decisions <span>why signals did not become orders</span></div>
+    <div id="skipBody">Waiting for agent loop...</div>
   </div>
 
 </div><!-- /dashboard -->
@@ -1679,8 +1764,7 @@ function updateSkipCounters(skips) {{
     return;
   }}
   el.innerHTML=entries.map(([k,v])=>
-    `<span style="background:var(--surface2);border:1px solid var(--border);border-radius:8px;padding:6px 10px">`+
-    `<strong style="color:var(--text)">${{k}}</strong>: ${{v}}</span>`
+    `<span class="skip-chip">${{k}} <strong>${{v}}</strong></span>`
   ).join('');
 }}
 
@@ -1789,31 +1873,31 @@ function initMiniChart(labels, values) {{
   miniChart=new Chart(ctx,{{
     type:'line',
     data:{{labels,datasets:[{{
-      data:values,borderColor:'#00e676',borderWidth:2,
-      backgroundColor:'rgba(0,230,118,.06)',fill:true,tension:.35,
-      pointRadius:0,pointHoverRadius:5,pointHoverBackgroundColor:'#00e676'
+      data:values,borderColor:'#34d399',borderWidth:2,
+      backgroundColor:'rgba(52,211,153,.08)',fill:true,tension:.35,
+      pointRadius:0,pointHoverRadius:5,pointHoverBackgroundColor:'#34d399'
     }}]}},
     options:{{
       responsive:true,maintainAspectRatio:false,
       interaction:{{mode:'index',intersect:false}},
       layout:{{padding:{{top:4,right:6,bottom:2,left:2}}}},
       plugins:{{legend:{{display:false}},tooltip:{{
-        backgroundColor:'#0f1624',borderColor:'#1e2d45',borderWidth:1,
+        backgroundColor:'#111a2b',borderColor:'#22314d',borderWidth:1,
         titleFont:{{size:12}},bodyFont:{{size:13}},
         padding:10,
         callbacks:{{label:ctx=>'$'+parseFloat(ctx.raw).toFixed(2)}}
       }}}},
       scales:{{
         x:{{display:false}},
-        y:{{grid:{{color:'rgba(30,45,69,.5)'}},
-            ticks:{{color:'#4a5568',font:{{size:10}},maxTicks:5,
+        y:{{grid:{{color:'rgba(34,49,77,.55)'}},
+            ticks:{{color:'#7c8da6',font:{{size:10}},maxTicks:5,
               callback:v=>{{
                 const n=Number(v);
                 if (Math.abs(n)>=1000) return '$'+(n/1000).toFixed(1)+'k';
                 return '$'+n.toFixed(0);
               }}
             }},
-            border:{{color:'#1e2d45'}}}}
+            border:{{color:'#22314d'}}}}
       }}
     }}
   }});
@@ -1826,25 +1910,25 @@ function initReportCharts() {{
     rptEquity=new Chart(ctx,{{
       type:'line',
       data:{{labels:eqLabels,datasets:[
-        {{label:'Equity',data:eqValues,borderColor:'#4dabf7',borderWidth:2,backgroundColor:'rgba(77,171,247,.06)',fill:true,tension:.3,pointRadius:0}},
-        {{label:'Drawdown %',data:ddValues,borderColor:'#ff4d6d',borderWidth:1.5,backgroundColor:'rgba(255,77,109,.05)',fill:true,tension:.3,pointRadius:0,yAxisID:'y2'}}
+        {{label:'Equity',data:eqValues,borderColor:'#38bdf8',borderWidth:2,backgroundColor:'rgba(56,189,248,.08)',fill:true,tension:.3,pointRadius:0}},
+        {{label:'Drawdown %',data:ddValues,borderColor:'#fb7185',borderWidth:1.5,backgroundColor:'rgba(251,113,133,.07)',fill:true,tension:.3,pointRadius:0,yAxisID:'y2'}}
       ]}},
       options:{{
         responsive:true,maintainAspectRatio:false,
         interaction:{{mode:'index',intersect:false}},
-        plugins:{{legend:{{labels:{{color:'#8898aa',boxWidth:12}},position:'top'}},
-                 tooltip:{{backgroundColor:'#0f1624',borderColor:'#1e2d45',borderWidth:1}}}},
+        plugins:{{legend:{{labels:{{color:'#a7b4c8',boxWidth:12}},position:'top'}},
+                 tooltip:{{backgroundColor:'#111a2b',borderColor:'#22314d',borderWidth:1}}}},
         scales:{{
-          x:{{ticks:{{color:'#4a5568',maxTicksLimit:8,font:{{size:10}}}},grid:{{color:'rgba(30,45,69,.4)'}},border:{{color:'#1e2d45'}}}},
-          y:{{ticks:{{color:'#4a5568',font:{{size:10}},callback:v=>'$'+v.toFixed(0)}},grid:{{color:'rgba(30,45,69,.4)'}},border:{{color:'#1e2d45'}}}},
-          y2:{{position:'right',ticks:{{color:'#4a5568',font:{{size:10}},callback:v=>v.toFixed(1)+'%'}},grid:{{display:false}},border:{{color:'#1e2d45'}}}}
+          x:{{ticks:{{color:'#7c8da6',maxTicksLimit:8,font:{{size:10}}}},grid:{{color:'rgba(34,49,77,.45)'}},border:{{color:'#22314d'}}}},
+          y:{{ticks:{{color:'#7c8da6',font:{{size:10}},callback:v=>'$'+v.toFixed(0)}},grid:{{color:'rgba(34,49,77,.45)'}},border:{{color:'#22314d'}}}},
+          y2:{{position:'right',ticks:{{color:'#7c8da6',font:{{size:10}},callback:v=>v.toFixed(1)+'%'}},grid:{{display:false}},border:{{color:'#22314d'}}}}
         }}
       }}
     }});
   }}
   if (!rptMonthly && mthLabels.length>0) {{
     const ctx2=document.getElementById('rptMonthlyChart'); if(!ctx2) return;
-    const colors=mthGains.map(v=>v>=0?'rgba(0,230,118,.7)':'rgba(255,77,109,.7)');
+    const colors=mthGains.map(v=>v>=0?'rgba(52,211,153,.75)':'rgba(251,113,133,.75)');
     rptMonthly=new Chart(ctx2,{{
       type:'bar',
       data:{{labels:mthLabels,datasets:[{{
@@ -1852,10 +1936,10 @@ function initReportCharts() {{
       }}]}},
       options:{{
         responsive:true,maintainAspectRatio:false,
-        plugins:{{legend:{{display:false}},tooltip:{{backgroundColor:'#0f1624',borderColor:'#1e2d45',borderWidth:1,callbacks:{{label:ctx=>ctx.raw.toFixed(2)+'%'}}}}}},
+        plugins:{{legend:{{display:false}},tooltip:{{backgroundColor:'#111a2b',borderColor:'#22314d',borderWidth:1,callbacks:{{label:ctx=>ctx.raw.toFixed(2)+'%'}}}}}},
         scales:{{
-          x:{{ticks:{{color:'#4a5568',font:{{size:10}}}},grid:{{color:'rgba(30,45,69,.3)'}},border:{{color:'#1e2d45'}}}},
-          y:{{ticks:{{color:'#4a5568',font:{{size:10}},callback:v=>v+'%'}},grid:{{color:'rgba(30,45,69,.4)'}},border:{{color:'#1e2d45'}}}}
+          x:{{ticks:{{color:'#7c8da6',font:{{size:10}}}},grid:{{color:'rgba(34,49,77,.35)'}},border:{{color:'#22314d'}}}},
+          y:{{ticks:{{color:'#7c8da6',font:{{size:10}},callback:v=>v+'%'}},grid:{{color:'rgba(34,49,77,.45)'}},border:{{color:'#22314d'}}}}
         }}
       }}
     }});
@@ -1953,11 +2037,36 @@ function connectWS() {{
   }};
 }}
 
+// = Cost drift panel =
+async function loadCostDrift() {{
+  const el=document.getElementById('costDriftBody'); if(!el) return;
+  try {{
+    const r=await fetch('/api/cost_drift?weeks=8'); if(!r.ok) throw new Error('unavailable');
+    const d=await r.json();
+    const rows=(d.rows||[]).slice(-4).reverse();
+    if(!rows.length) {{
+      el.innerHTML='<p class="panel-note" style="margin-top:0">No fill-cost data yet. Slippage and spread versus the cost model will appear here once orders fill.</p>';
+      return;
+    }}
+    el.innerHTML=rows.map(row=>{{
+      const slip=row.slippage_bps&&row.slippage_bps.mean!=null?row.slippage_bps.mean.toFixed(1)+' bps':'-';
+      const drift=row.slippage_drift_bps!=null?((row.slippage_drift_bps>=0?'+':'')+row.slippage_drift_bps.toFixed(1)+' vs model'):'';
+      const alert=row.drift_alert?' <span class="status-chip">Drift alert</span>':'';
+      return `<div class="drift-row"><div>${{row.week}} &middot; ${{row.asset_class}}${{alert}}<div class="dr-meta">${{row.fills}} fills</div></div>`+
+             `<div style="text-align:right">${{slip}}<div class="dr-meta">${{drift}}</div></div></div>`;
+    }}).join('');
+  }} catch(e) {{
+    el.innerHTML='<p class="panel-note" style="margin-top:0">Execution cost data unavailable right now.</p>';
+  }}
+}}
+
 // = Bootstrap =
 initMiniChart(eqLabels, eqValues);
 connectWS();
 refreshData();
+loadCostDrift();
 setInterval(refreshData, 15000);
+setInterval(loadCostDrift, 120000);
 </script>
 </body>
 </html>"""
