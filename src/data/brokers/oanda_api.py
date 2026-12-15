@@ -271,9 +271,14 @@ class OANDABroker(BaseBroker):
                         'instrument': symbol,
                         'units': str(int(units)) if abs(units) >= 1 else str(units),
                         'price': str(round(price, precision)),
-                        'timeInForce': 'GTC'
+                        # Marketable-limit entries carry an expiry so an
+                        # unfilled order cannot live on if the engine dies.
+                        'timeInForce': 'GTD' if kwargs.get('expires_at') else 'GTC',
+                        'positionFill': 'DEFAULT'
                     }
                 }
+                if kwargs.get('expires_at'):
+                    order_body['order']['gtdTime'] = str(kwargs['expires_at'])
             else:
                 return {'success': False, 'error': f'Unsupported order type: {order_type}'}
 
@@ -313,6 +318,17 @@ class OANDABroker(BaseBroker):
                     'filled_quantity': 0,
                     'price': price or 0,
                     'symbol': symbol
+                }
+            elif 'orderCancelTransaction' in data:
+                cancel = data['orderCancelTransaction']
+                return {
+                    'success': True,
+                    'order_id': cancel.get('orderID') or cancel.get('id'),
+                    'status': OrderStatus.CANCELLED,
+                    'filled_quantity': 0,
+                    'price': price or 0,
+                    'symbol': symbol,
+                    'error': cancel.get('reason'),
                 }
             else:
                 return {'success': False, 'error': f'Unexpected response: {data}'}
@@ -487,11 +503,15 @@ class OANDABroker(BaseBroker):
             response.raise_for_status()
             data = response.json()
             order = data['order']
+            state = str(order.get('state', '')).upper()
+            status = {'FILLED': OrderStatus.FILLED,
+                      'CANCELLED': OrderStatus.CANCELLED}.get(state, OrderStatus.PENDING)
             return {
                 'order_id': order['id'],
-                'status': OrderStatus.FILLED if order['state'] == 'FILLED' else OrderStatus.PENDING,
-                'filled_quantity': float(order.get('units', 0)),
-                'price': float(order.get('price', 0.0))
+                'status': status,
+                # units is the order size, not a fill, until state=FILLED.
+                'filled_quantity': abs(float(order.get('units', 0) or 0)) if status == OrderStatus.FILLED else 0,
+                'price': float(order.get('price', 0.0) or 0.0)
             }
         except Exception as e:
             logger.error(f"Error getting OANDA order status for {order_id}: {e}")

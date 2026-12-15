@@ -227,7 +227,7 @@ class AlpacaBroker(BaseBroker):
                 'side': 'buy' if side == OrderSide.BUY else 'sell',
                 'type': 'market' if order_type == OrderType.MARKET else 'limit',
                 # Alpaca rejects 'day' for crypto; crypto orders must be gtc or ioc.
-                'time_in_force': 'gtc' if (order_type == OrderType.LIMIT or '/' in symbol) else 'day'
+                'time_in_force': kwargs.get('time_in_force') or ('gtc' if (order_type == OrderType.LIMIT or '/' in symbol) else 'day')
             }
             if order_type == OrderType.LIMIT and price is not None:
                 order_body['limit_price'] = str(price)
@@ -252,6 +252,7 @@ class AlpacaBroker(BaseBroker):
                 'filled': OrderStatus.FILLED,
                 'partially_filled': OrderStatus.PARTIALLY_FILLED,
                 'canceled': OrderStatus.CANCELLED,
+                'expired': OrderStatus.CANCELLED,
                 'rejected': OrderStatus.REJECTED,
             }
             order_status = status_map.get(order.get('status', ''), OrderStatus.PENDING)
@@ -377,6 +378,7 @@ class AlpacaBroker(BaseBroker):
                 'filled': OrderStatus.FILLED,
                 'partially_filled': OrderStatus.PARTIALLY_FILLED,
                 'canceled': OrderStatus.CANCELLED,
+                'expired': OrderStatus.CANCELLED,
                 'rejected': OrderStatus.REJECTED,
             }
             return {

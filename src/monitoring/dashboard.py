@@ -27,6 +27,7 @@ def create_dashboard_app(
     brokers=None,
     initial_equity: Optional[float] = None,
     trading_config: Optional[Dict] = None,
+    event_log: str = 'data/live_engine_events.jsonl',
 ) -> FastAPI:
     """Create FastAPI dashboard application"""
     app = FastAPI(title="SmartTrader Dashboard")
@@ -1111,6 +1112,12 @@ def create_dashboard_app(
         html = _generate_reports_html(report_data)
         return HTMLResponse(content=html)
     
+    @app.get("/api/cost_drift")
+    async def get_cost_drift(weeks: int = 8):
+        """Weekly realised vs modelled execution costs (issue #14)."""
+        from src.core.cost_drift import load_events, weekly_cost_drift
+        return JSONResponse(weekly_cost_drift(load_events(event_log), weeks=weeks))
+
     @app.get("/api/reports")
     async def get_reports_api():
         """Get reports data as JSON"""
@@ -1194,6 +1201,18 @@ def _generate_unified_dashboard_html(report_data: Optional[Dict] = None) -> str:
     gsort  = advanced.get('sortino_ratio', 0)
     gexp   = advanced.get('expectancy', 0)
     gstd   = advanced.get('standard_deviation', 0)
+
+    last_trade_at = (report_data or {}).get('last_trade_at')
+    _stale = False
+    if last_trade_at:
+        try:
+            _lt = datetime.fromisoformat(str(last_trade_at).replace('Z', '+00:00')).replace(tzinfo=None)
+            _stale = (datetime.now() - _lt).days >= 1
+        except ValueError:
+            _stale = False
+    stale_display = 'flex' if _stale else 'none'
+    stale_text = (f'No trades since {str(last_trade_at)[:10]}. Metrics below may be stale '
+                  f'— check the engine is running and reporting.' if _stale else '')
 
     pnl_class = 'pos' if gnet >= 0 else 'neg'
     pf_class  = 'pos' if gpf  >= 1  else 'neg'
@@ -1395,6 +1414,8 @@ tbody tr:last-child{{border-bottom:none}}
   margin-bottom:16px;display:flex;gap:10px;align-items:flex-start;
 }}
 .info-banner .ib-icon{{color:var(--blue);font-size:14px;flex-shrink:0;margin-top:1px}}
+.warn-banner{{background:rgba(246,173,85,.08);border-color:rgba(246,173,85,.35);color:var(--text)}}
+.warn-banner .ib-icon{{color:var(--warn)}}
 
 /* = Reports tab = */
 .rpt-grid{{display:grid;grid-template-columns:repeat(4,1fr);gap:14px;margin-bottom:20px}}
@@ -1443,6 +1464,11 @@ tbody tr:last-child{{border-bottom:none}}
 
 <!-- = DASHBOARD TAB = -->
 <div id="tab-dashboard" class="tab-pane active">
+
+  <div id="staleBanner" class="info-banner warn-banner" role="alert" style="display:{stale_display}">
+    <span class="ib-icon">&#9888;</span>
+    <div id="staleBannerText">{stale_text}</div>
+  </div>
 
   <!-- Row 1: Core financials -->
   <div class="mrow">
@@ -1629,7 +1655,20 @@ function updateMetrics(data) {{
   document.getElementById('mcLoss').className = 'mc'+(artifact?' warn-state':'');
   if (artifact) document.getElementById('importedBanner').style.display='flex';
 
+  updateStaleBanner(data);
   updateSkipCounters(data.skip_counters||{{}});
+}}
+
+function updateStaleBanner(data) {{
+  const el=document.getElementById('staleBanner'); if(!el) return;
+  if (data.data_stale) {{
+    const when=data.last_trade_at?fmtDate(data.last_trade_at):'unknown';
+    document.getElementById('staleBannerText').textContent=
+      'Stale data: no trades since '+when+'. Metrics below may be stale \u2014 check the engine is running and reporting.';
+    el.style.display='flex';
+  }} else {{
+    el.style.display='none';
+  }}
 }}
 
 function updateSkipCounters(skips) {{

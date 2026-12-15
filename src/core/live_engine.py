@@ -13,7 +13,7 @@ import logging
 import math
 import os
 from dataclasses import asdict, dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Dict, List, Optional
 
 import numpy as np
@@ -98,6 +98,9 @@ class EngineState:
     pending: Dict[str, Dict] = field(default_factory=dict)
     counters: Dict[str, int] = field(default_factory=dict)
     cooldown_until: Dict[str, str] = field(default_factory=dict)
+    # Marketable-limit entries placed but not yet confirmed filled, by symbol.
+    # A position is only recorded once the broker confirms a fill (issue #14).
+    working_orders: Dict[str, Dict] = field(default_factory=dict)
 
 
 # ── pure decision logic (mirrors core.backtest step 3) ──────────────────────
@@ -212,7 +215,9 @@ class LiveEngine:
     def _load_state(self) -> EngineState:
         if os.path.exists(self.state_path):
             with open(self.state_path, 'r', encoding='utf-8') as f:
-                return EngineState(**json.load(f))
+                data = json.load(f)
+            known = {f for f in EngineState.__dataclass_fields__}
+            return EngineState(**{k: v for k, v in data.items() if k in known})
         return EngineState()
 
     def _save_state(self) -> None:
@@ -318,6 +323,7 @@ class LiveEngine:
         except Exception as e:
             self._event("stale_close_error", error=str(e))
         self._check_stops(now)
+        self._check_working_orders(equities, broker_positions, now)
         self._evaluate_new_bars(now)
         self._execute_pending(equities, broker_positions, now)
         self._save_state()
@@ -329,6 +335,7 @@ class LiveEngine:
             'strategies': len(self.config.get('strategies', [])),
             'open_positions': list(self.state.positions),
             'pending': {s: a['type'] for s, a in self.state.pending.items()},
+            'working_orders': {s: o.get('order_id') for s, o in self.state.working_orders.items()},
             'equity': equities or {},
             'governor': {n: {'halted': g.state.halted, 'reason': g.state.halt_reason,
                              'peak_equity': g.state.peak_equity} for n, g in self.governors.items()},
@@ -559,6 +566,11 @@ class LiveEngine:
             managed_keys.add(symbol_key(p.symbol))
             scale = equities.get(p.broker, 0.0) / total
             view.append(OpenPosition(p.symbol, p.asset_class, p.direction, p.open_risk_pct() * scale))
+        for o in self.state.working_orders.values():
+            managed_keys.add(symbol_key(o['symbol']))
+            scale = equities.get(o['broker'], 0.0) / total
+            view.append(OpenPosition(o['symbol'], o['asset_class'], int(o['direction']),
+                                     float(o.get('risk_pct', 0.0)) * scale))
         for broker_name, broker_positions in all_broker_positions.items():
             scale = equities.get(broker_name, 0.0) / total
             for key, bp in (broker_positions or {}).items():
@@ -574,6 +586,9 @@ class LiveEngine:
         broker = self.brokers[broker_name]
         equity = equities[broker_name]           # this broker's equity (sizing)
         total_equity = sum(equities.values())     # portfolio equity (governor)
+        if sym in self.state.working_orders:
+            self._count('rejected: limit order already working')
+            return True
         blocked = self._entry_blocked(sym, ac, now)
         if blocked:
             self._count(f'rejected: {blocked}')
@@ -628,53 +643,242 @@ class LiveEngine:
         hard_tp = None
         if self.take_profit_r > 0 and act['stop_dist'] > 0:
             hard_tp = round(price + d * act['stop_dist'] * self.take_profit_r, 5)
-        res = broker.place_order(
-            symbol=sym,
-            side=OrderSide.BUY if d > 0 else OrderSide.SELL,
-            quantity=units,
-            order_type=OrderType.MARKET,
-            stop_loss=hard_stop,
-            take_profit=hard_tp,
-        )
+        entry = {
+            'symbol': sym, 'asset_class': ac, 'broker': broker_name,
+            'strategy': act['strategy'], 'timeframe': act['timeframe'],
+            'params': act['params'], 'allow_short': act['allow_short'],
+            'direction': d, 'units': units, 'ref_price': price,
+            'stop_dist': act['stop_dist'], 'risk_pct': risk_pct_broker,
+            'equity': equity, 'model_spread_bps': model_spread_bps,
+            'spread_bps': spread_bps, 'notes': decision.reasons,
+        }
+        order_type = str(exec_cfg.get('order_type', 'marketable_limit')).lower()
+        if order_type == 'market':
+            return self._place_entry(entry, OrderType.MARKET, None, hard_stop, hard_tp, now)
+        # Marketable limit (issue #14): limit price caps adverse slippage vs
+        # the pre-trade price at max_slippage_bps. No fill, no position.
+        max_slip = float(exec_cfg.get('max_slippage_bps', 25.0))
+        limit_price = price * (1 + d * max_slip / 1e4)
+        timeout = float(exec_cfg.get('limit_timeout_seconds', 180))
+        expires = now + timedelta(seconds=timeout)
+        return self._place_entry(entry, OrderType.LIMIT, limit_price, hard_stop, hard_tp,
+                                 now, expires_at=expires)
+
+    def _place_entry(self, entry: Dict, order_type: OrderType, limit_price: Optional[float],
+                     hard_stop: float, hard_tp: Optional[float], now: datetime,
+                     expires_at: Optional[datetime] = None) -> bool:
+        broker = self.brokers[entry['broker']]
+        sym, d, units = entry['symbol'], int(entry['direction']), entry['units']
+        kwargs = {}
+        if order_type == OrderType.LIMIT and expires_at is not None:
+            # OANDA honours GTD expiry; Alpaca entries are cancelled by the
+            # engine at the same deadline (see _check_working_orders).
+            kwargs['expires_at'] = expires_at.astimezone(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+        try:
+            res = broker.place_order(
+                symbol=sym,
+                side=OrderSide.BUY if d > 0 else OrderSide.SELL,
+                quantity=units,
+                order_type=order_type,
+                price=limit_price,
+                stop_loss=hard_stop,
+                take_profit=hard_tp,
+                **kwargs,
+            )
+        except Exception as e:
+            res = {'success': False, 'error': str(e)}
+        exec_cfg = self.limits.get('execution', {}) or {}
+        if (not res or not res.get('success')) and order_type == OrderType.LIMIT \
+                and exec_cfg.get('fallback_to_market'):
+            self._event('limit_fallback_to_market', symbol=sym,
+                        error=(res or {}).get('error'))
+            return self._place_entry(entry, OrderType.MARKET, None, hard_stop, hard_tp, now)
         if not res or not res.get('success'):
-            self._count('order_failed')
-            self._event('order_failed', symbol=sym, error=(res or {}).get('error'))
+            return self._order_failed(sym, res)
+        status = self._order_status_name(res.get('status'))
+        filled = float(res.get('filled_quantity') or 0)
+        if not status and not res.get('order_id') and res.get('price'):
+            status = 'filled'  # legacy/paper brokers: success+price, no order tracking
+        if status == 'filled' or filled >= units:
+            fill = float(res.get('price') or 0.0) or entry['ref_price']
+            self._record_entry(entry, filled or units, fill, now, order_type)
+            return True
+        if filled > 0:  # partial fill: cancel remainder, keep what filled
+            fill = float(res.get('price') or 0.0) or entry['ref_price']
+            self._count('partial_fill')
+            self._event('partial_fill', symbol=sym, filled=filled, units=units, price=fill)
+            if res.get('order_id'):
+                self._safe_cancel(entry['broker'], res['order_id'])
+            self._record_entry(entry, filled, fill, now, order_type)
+            return True
+        if status in ('cancelled', 'rejected'):
+            return self._order_failed(sym, res)
+        # Working limit order: track it; position recorded only on fill.
+        if not res.get('order_id'):
+            return self._order_failed(sym, {'error': 'pending order without order_id'})
+        self.state.working_orders[sym] = {
+            **entry, 'order_id': str(res['order_id']), 'limit_price': limit_price,
+            'placed_at': now.isoformat(),
+            'expires_at': expires_at.isoformat() if expires_at else None,
+        }
+        self._count('limit_order_working')
+        self._event('limit_order_working', symbol=sym, order_id=str(res['order_id']),
+                    units=units, limit_price=limit_price, ref_price=entry['ref_price'],
+                    expires_at=expires_at.isoformat() if expires_at else None)
+        return True
+
+    @staticmethod
+    def _order_status_name(status) -> str:
+        value = getattr(status, 'value', status)
+        return str(value or '').lower()
+
+    @staticmethod
+    def classify_order_error(res: Optional[Dict]) -> str:
+        """Reason code for order_failed events (issue #14 instrumentation).
+
+        Historical failures predate this and cannot be classified from the
+        repo; future ones carry reason_code in the event log and counters.
+        """
+        text = ' '.join(str((res or {}).get(k) or '') for k in ('error', 'details')).lower()
+        if 'not connected' in text or 'connection' in text:
+            return 'not_connected'
+        if any(k in text for k in ('insufficient', 'margin', 'buying power', 'funds')):
+            return 'insufficient_funds'
+        if any(k in text for k in ('market closed', 'not tradeable', 'halted')):
+            return 'market_closed'
+        if any(k in text for k in ('unsupported', 'invalid', 'price', 'instrument', 'symbol')):
+            return 'invalid_order'
+        if 'timeout' in text or 'timed out' in text:
+            return 'timeout_unknown_state'
+        if 'reject' in text:
+            return 'broker_rejected'
+        return 'unknown'
+
+    def _order_failed(self, sym: str, res: Optional[Dict]) -> bool:
+        code = self.classify_order_error(res)
+        self._count('order_failed')
+        self._count(f'order_failed:{code}')
+        self._event('order_failed', symbol=sym, reason_code=code,
+                    error=(res or {}).get('error'))
+        # Timeout/unknown state may still have filled at the broker; do not
+        # retry blindly and risk a duplicate. Reconciliation adopts any
+        # broker position; the entry signal can re-fire next bar.
+        return code in ('timeout_unknown_state', 'unknown')
+
+    def _safe_cancel(self, broker_name: str, order_id) -> bool:
+        try:
+            return bool(self.brokers[broker_name].cancel_order(str(order_id)))
+        except Exception as e:
+            self._event('cancel_failed', broker=broker_name, order_id=str(order_id), error=str(e))
             return False
 
-        fill = float(res.get('price') or 0.0) or price
+    def _cancel_working(self, sym: str, reason: str) -> None:
+        order = self.state.working_orders.pop(sym, None)
+        if order:
+            self._safe_cancel(order['broker'], order['order_id'])
+            self._count('limit_order_cancelled')
+            self._event('limit_order_cancelled', symbol=sym,
+                        order_id=order['order_id'], reason=reason)
+
+    def _check_working_orders(self, equities: Dict[str, float],
+                              broker_positions: Dict, now: datetime) -> None:
+        """Reconcile working marketable-limit entries with the broker.
+
+        Fill (full/partial) -> record position for filled quantity only.
+        Expired -> cancel, re-check once, record any fill, else drop.
+        Cancelled/rejected -> drop with classified reason. Unknown -> keep
+        until expiry; never assume a position exists.
+        """
+        for sym, order in list(self.state.working_orders.items()):
+            broker = self.brokers.get(order['broker'])
+            if broker is None:
+                continue
+            units = float(order['units'])
+            status, filled, fill = 'unknown', 0.0, 0.0
+            get_status = getattr(broker, 'get_order_status', None)
+            if get_status is not None:
+                try:
+                    res = get_status(order['order_id']) or {}
+                    status = self._order_status_name(res.get('status')) or 'unknown'
+                    filled = float(res.get('filled_quantity') or 0)
+                    fill = float(res.get('price') or 0.0)
+                except Exception as e:
+                    self._event('order_status_error', symbol=sym, error=str(e))
+            if filled <= 0 and status not in ('cancelled', 'rejected'):
+                # Broker position is ground truth if status lags.
+                bp = (broker_positions.get(order['broker']) or {}).get(symbol_key(sym))
+                if bp and int(bp.get('direction', 0)) == int(order['direction']):
+                    filled = float(bp.get('units') or 0)
+                    fill = float(bp.get('entry_price') or 0.0)
+                    if filled > 0:
+                        status = 'filled' if filled >= units else 'partially_filled'
+            expires = order.get('expires_at')
+            expired = bool(expires and now >= datetime.fromisoformat(expires))
+            if status == 'filled' or filled >= units:
+                self.state.working_orders.pop(sym, None)
+                self._record_entry(order, filled or units,
+                                   fill or order['ref_price'], now, OrderType.LIMIT)
+            elif filled > 0 and (expired or status in ('cancelled', 'rejected')):
+                self.state.working_orders.pop(sym, None)
+                self._safe_cancel(order['broker'], order['order_id'])
+                self._count('partial_fill')
+                self._event('partial_fill', symbol=sym, filled=filled, units=units,
+                            price=fill or order['ref_price'])
+                self._record_entry(order, filled, fill or order['ref_price'],
+                                   now, OrderType.LIMIT)
+            elif status in ('cancelled', 'rejected'):
+                self.state.working_orders.pop(sym, None)
+                self._order_failed(sym, {'error': f'limit order {status}'})
+            elif expired:
+                self._cancel_working(sym, 'limit timeout')
+                self._count('limit_order_expired')
+                self._event('limit_order_expired', symbol=sym, units=units,
+                            limit_price=order.get('limit_price'))
+            # else: still working (or status unknown) — wait for next cycle.
+
+    def _record_entry(self, entry: Dict, units: float, fill: float,
+                      now: datetime, order_type: OrderType) -> None:
+        sym, ac, d = entry['symbol'], entry['asset_class'], int(entry['direction'])
+        price = float(entry['ref_price'])
+        exec_cfg = self.limits.get('execution', {}) or {}
         # Fill slippage vs pre-trade price, logged against the cost model.
         slippage_bps = d * (fill - price) / price * 1e4 if price > 0 else 0.0
-        self._event('fill_slippage', symbol=sym, slippage_bps=round(slippage_bps, 2),
-                    model_spread_bps=model_spread_bps,
-                    spread_bps=round(spread_bps, 2) if spread_bps is not None else None)
+        self._event('fill_slippage', symbol=sym, asset_class=ac,
+                    slippage_bps=round(slippage_bps, 2),
+                    model_slippage_bps=cost_for(ac).slippage_bps,
+                    model_spread_bps=entry.get('model_spread_bps'),
+                    spread_bps=(round(entry['spread_bps'], 2)
+                                if entry.get('spread_bps') is not None else None),
+                    order_type=order_type.value, units=units, fill_price=fill)
         if slippage_bps > float(exec_cfg.get('max_slippage_bps', 25.0)):
             self._count('slippage_alert')
             log.error('fill slippage %.1fbps on %s exceeds max %.1fbps',
                       slippage_bps, sym, float(exec_cfg.get('max_slippage_bps', 25.0)))
-        stop = fill - d * act['stop_dist']
+        stop = fill - d * entry['stop_dist']
         take_profit = None
-        if self.take_profit_r > 0 and act['stop_dist'] > 0:
-            take_profit = fill + d * act['stop_dist'] * self.take_profit_r
+        if self.take_profit_r > 0 and entry['stop_dist'] > 0:
+            take_profit = fill + d * entry['stop_dist'] * self.take_profit_r
         trade_id = f'v2-{symbol_key(sym)}-{now.strftime("%Y%m%d%H%M%S")}'
         pos = Position(
-            symbol=sym, asset_class=ac, broker=broker_name, strategy=act['strategy'], timeframe=act['timeframe'],
-            params=act['params'], allow_short=act['allow_short'], direction=d, units=units, entry_price=fill,
-            entry_time=now.isoformat(), stop=stop, initial_stop_dist=act['stop_dist'], extreme=fill,
-            risk_pct=risk_pct_broker, trade_id=trade_id,
+            symbol=sym, asset_class=ac, broker=entry['broker'], strategy=entry['strategy'],
+            timeframe=entry['timeframe'], params=entry['params'],
+            allow_short=entry['allow_short'], direction=d, units=units, entry_price=fill,
+            entry_time=now.isoformat(), stop=stop, initial_stop_dist=entry['stop_dist'],
+            extreme=fill, risk_pct=entry['risk_pct'], trade_id=trade_id,
         )
         self._put(pos)
         self._count('entries')
         self._event('entry', symbol=sym, direction=d, units=units, price=fill, stop=stop,
-                    take_profit=take_profit, risk_pct=round(risk_pct_broker, 3), equity=round(equity, 2),
-                    strategy=act.get('strategy'), notes=decision.reasons)
+                    take_profit=take_profit, risk_pct=round(entry['risk_pct'], 3),
+                    equity=round(entry['equity'], 2), strategy=entry.get('strategy'),
+                    notes=entry.get('notes'))
         if self.storage:
             self.storage.store_trade({
-                'trade_id': trade_id, 'symbol': sym, 'side': 'buy' if d > 0 else 'sell', 'quantity': units,
-                'entry_price': fill, 'stop_loss': stop, 'take_profit': take_profit,
-                'entry_time': now.replace(tzinfo=None),
-                'status': 'open', 'strategy': f'v2_{act["strategy"]}',
+                'trade_id': trade_id, 'symbol': sym, 'side': 'buy' if d > 0 else 'sell',
+                'quantity': units, 'entry_price': fill, 'stop_loss': stop,
+                'take_profit': take_profit, 'entry_time': now.replace(tzinfo=None),
+                'status': 'open', 'strategy': f'v2_{entry["strategy"]}',
             })
-        return True
 
     def _close(self, pos: Position, reason: str, now: datetime) -> bool:
         broker = self.brokers.get(pos.broker)
@@ -718,3 +922,6 @@ class LiveEngine:
         for sym, act in list(self.state.pending.items()):
             if BROKER_FOR[act['asset_class']] == broker_name:
                 self.state.pending.pop(sym)
+        for sym, order in list(self.state.working_orders.items()):
+            if order['broker'] == broker_name:
+                self._cancel_working(sym, 'flatten')

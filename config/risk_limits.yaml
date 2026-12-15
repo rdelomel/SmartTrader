@@ -51,8 +51,11 @@ holdout:
 
 # Execution guards (issue #14).
 execution:
+  order_type: marketable_limit  # entries only; exits stay market. Set 'market' to opt out explicitly.
   max_spread_multiple: 2.0     # reject entry if live spread > 2x cost-model spread
-  max_slippage_bps: 25.0       # alert (event log) if adverse fill slippage exceeds this
+  max_slippage_bps: 25.0       # limit-price cap vs pre-trade price; alert if fill slippage exceeds this
+  limit_timeout_seconds: 180   # cancel unfilled marketable-limit entry after this long
+  fallback_to_market: false    # never silently fall back to market if limit unsupported/rejected
 
 # Entry controls (issue #16).
 entry_controls:

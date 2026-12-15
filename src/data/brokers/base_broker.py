@@ -31,6 +31,7 @@ class OrderStatus(Enum):
     PARTIALLY_FILLED = "partially_filled"
     CANCELLED = "cancelled"
     REJECTED = "rejected"
+    UNKNOWN = "unknown"
 
 
 class BaseBroker(ABC):
