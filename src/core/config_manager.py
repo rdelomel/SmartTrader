@@ -114,6 +114,7 @@ class ConfigManager:
                             allow_short=u.get('allow_short', False),
                             max_leverage=self.limits['portfolio']['max_leverage'].get(ac, 1.0),
                             risk_frac=RESEARCH_RISK_PCT / 100, seed=opt.get('random_seed', 7),
+                            take_profit_r=float(self.limits.get('per_trade', {}).get('take_profit_r', 0.0)),
                         )
                         o = res.oos
                         log(f'  {symbol:8} {tf:3} {strat:15} trades={o["trades"]:4d} '
@@ -166,10 +167,12 @@ class ConfigManager:
             series.append(s * (risks[r.symbol] / RESEARCH_RISK_PCT))
         if not series:
             return pd.Series(dtype=float)
+        # Common dates only: never sum a 12y daily sleeve with a 2y 4h sleeve
+        # as if they were contemporaneous (understates correlation/drawdown).
         latest_start = max(s.index[0] for s in series)
+        earliest_end = min(s.index[-1] for s in series)
         frame = pd.concat(series, axis=1).fillna(0.0)
-        if (frame.index[-1] - latest_start).days >= 365:
-            frame = frame[frame.index >= latest_start]
+        frame = frame[(frame.index >= latest_start) & (frame.index <= earliest_end)]
         return frame.sum(axis=1)
 
     def allocate(self, chosen: List[WalkForwardResult], previous: Optional[Dict] = None) -> Tuple[Dict[str, float], Dict]:
@@ -194,7 +197,17 @@ class ConfigManager:
                 v = min(v, old['risk_pct'] * alloc['max_risk_increase_per_update'])
             risks[r.symbol] = round(min(max(v, pt['min_risk_pct']), pt['max_risk_pct']), 3)
 
-        estimate = summarize(self._portfolio_returns(chosen, risks))
+        # Populate trade stats from the chosen strategies' OOS trades, with R
+        # rescaled from research risk to allocated risk.
+        trade_frames = []
+        for r in chosen:
+            t = getattr(r, 'oos_trades', None)
+            if t is not None and not t.empty and 'r' in t:
+                scaled = t[['r']].copy()
+                scaled['r'] = scaled['r'] * (risks[r.symbol] / RESEARCH_RISK_PCT)
+                trade_frames.append(scaled)
+        all_trades = pd.concat(trade_frames) if trade_frames else None
+        estimate = summarize(self._portfolio_returns(chosen, risks), all_trades)
         estimate['expected_open_risk_pct'] = float(sum(r.exposure * risks[r.symbol] for r in chosen))
         return risks, estimate
 
@@ -225,7 +238,12 @@ class ConfigManager:
             'generated_at': datetime.now(timezone.utc).isoformat(timespec='seconds'),
             'generated_by': 'core.config_manager',
             'data_source': data_source,
-            'portfolio_estimate_oos': _py({k: round(float(v), 3) for k, v in estimate.items()}),
+            # Holdout freeze (issue #8): once frozen_at/judge_from are set by a
+            # human, this config is judged only on data after judge_from.
+            'holdout': dict(self.limits.get('holdout', {}) or {}),
+            'take_profit_r': float(self.limits.get('per_trade', {}).get('take_profit_r', 0.0)),
+            'portfolio_estimate_oos': _py({k: round(float(v), 3) for k, v in estimate.items()
+                                           if isinstance(v, (int, float))}),
             'strategies': entries,
         }
 

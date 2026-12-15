@@ -12,9 +12,11 @@ per_trade:
   max_risk_pct: 1.0                # Loss at stop as % of equity.
   min_risk_pct: 0.1
   default_risk_pct: 0.5
-  # Broker-side take profit as multiple of stop distance (live_engine TAKE_PROFIT_R / SMARTTRADER_TP_R).
-  # 2.0 = 2R target. Set 0 to disable fixed TP (trail / signal exits only).
-  take_profit_r: 2.0
+  # SINGLE SOURCE OF TRUTH for take profit (issue #7): backtest, walk-forward
+  # and live all read this value. 0 = no fixed TP (trail / signal exits only),
+  # matching the evidence the current strategies were selected on. Changing it
+  # invalidates existing OOS stats until walk-forward is re-run.
+  take_profit_r: 0.0
 
 portfolio:
   max_open_risk_pct: 2.5           # Sum of risk-to-stop across open positions.
@@ -33,11 +35,29 @@ portfolio:
 
 # Gates a strategy must pass out-of-sample before the config manager may enable it.
 strategy_acceptance:
-  min_oos_trades: 30
+  min_oos_trades: 50
   min_oos_profit_factor: 1.15
-  min_oos_expectancy_r: 0.05
-  min_pct_profitable_folds: 0.5
+  min_oos_expectancy_r: 0.10
+  min_pct_profitable_folds: 0.7
   max_oos_drawdown_pct_at_1pct_risk: 30.0
+
+# Holdout freeze (issue #8). A human sets frozen_at + judge_from (ISO dates)
+# when freezing the live strategy set; performance is then judged only on
+# data after judge_from (forward paper trading counts). Null = not frozen.
+holdout:
+  frozen_at: null
+  judge_from: null
+  note: "Judge frozen config only on post-freeze data; do not re-select on it."
+
+# Execution guards (issue #14).
+execution:
+  max_spread_multiple: 2.0     # reject entry if live spread > 2x cost-model spread
+  max_slippage_bps: 25.0       # alert (event log) if adverse fill slippage exceeds this
+
+# Entry controls (issue #16).
+entry_controls:
+  cooldown_bars_after_stop: 3  # bars to wait before re-entering same symbol after a stop-out
+  fx_no_entry_friday_utc_hour: 18  # no new forex/metals entries Fri from this UTC hour
 
 # How the config manager may size the portfolio.
 allocation:

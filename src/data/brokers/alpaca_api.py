@@ -152,6 +152,28 @@ class AlpacaBroker(BaseBroker):
             logger.error(f"Error fetching current price for {symbol}: {e}")
             return 0.0
 
+    def get_quote(self, symbol: str) -> Dict:
+        """Live bid/ask for pre-trade spread checks."""
+        if not self.ensure_connected():
+            return {}
+        try:
+            if '/' in symbol or (symbol.endswith('USD') and len(symbol) <= 7):
+                alpaca_symbol = symbol.replace('/USDT', '/USD').replace('/USDC', '/USD')
+                response = self.session.get(
+                    'https://data.alpaca.markets/v1beta3/crypto/us/latest/quotes',
+                    params={'symbols': alpaca_symbol})
+                response.raise_for_status()
+                quote = response.json().get('quotes', {}).get(alpaca_symbol, {})
+            else:
+                response = self.session.get(
+                    f'https://data.alpaca.markets/v2/stocks/{symbol}/quotes/latest')
+                response.raise_for_status()
+                quote = response.json().get('quote', {})
+            return {'bid': float(quote.get('bp', 0) or 0), 'ask': float(quote.get('ap', 0) or 0)}
+        except Exception as e:
+            logger.error(f"Error fetching Alpaca quote for {symbol}: {e}")
+            return {}
+
     def get_account_balance(self) -> Dict:
         """Get account balance and equity.
 
@@ -177,7 +199,8 @@ class AlpacaBroker(BaseBroker):
                 'equity': _total,
                 'buying_power': float(account.get('buying_power', 0)),
                 'portfolio_value': _portfolio_value,
-                'currency': 'USD'
+                'currency': 'USD',
+                'account_id': account.get('account_number') or account.get('id'),
             }
         except Exception as e:
             logger.error(f"Error fetching Alpaca account balance: {e}")

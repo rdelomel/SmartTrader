@@ -143,6 +143,11 @@ def create_dashboard_app(
                 'status': status,
                 'entry_price': float(entry_price or 0.0),
                 'exit_price': float(exit_price or 0.0),
+                'entry_time': trade.get('entry_time'),
+                'exit_time': trade.get('exit_time'),
+                'stop_loss': trade.get('stop_loss'),
+                'take_profit': trade.get('take_profit'),
+                'fees': float(trade.get('fees', 0.0) or 0.0),
                 'strategy': strategy,
                 'source': 'synced' if is_sync else 'agent',
                 'is_sync': is_sync,
@@ -249,6 +254,14 @@ def create_dashboard_app(
             if not exists:
                 broker_only.append({'broker': p.get('broker'), 'symbol': p.get('symbol'), 'side': p.get('side')})
 
+        # Keep the reporter's equity-curve base reconciled with live balance:
+        # initial = current total balance - realised agent P&L.
+        if reporter is not None and total_balance > 0:
+            _agent_realized = sum((t.get('pnl', 0) or 0) for t in closed_trades
+                                  if '_sync' not in str(t.get('strategy') or '').lower())
+            _derived = total_balance - _agent_realized
+            if _derived > 0:
+                reporter.initial_equity = _derived
         report_data = reporter.generate_report() if reporter else None
         general = report_data.get('general', {}) if report_data else {}
         advanced = report_data.get('advanced', {}) if report_data else {}
@@ -360,6 +373,10 @@ def create_dashboard_app(
                 'broker_only_positions': broker_only,
                 'last_reconciled_at': datetime.now().isoformat()
             },
+            'last_trade_at': (report_data or {}).get('last_trade_at'),
+            'data_stale': bool((report_data or {}).get('last_trade_at') and
+                               (datetime.now() - datetime.fromisoformat(
+                                   str(report_data['last_trade_at']).replace('Z', '+00:00')).replace(tzinfo=None)).days >= 1),
             'report': {
                 'general': general,
                 'periods': periods,
@@ -1058,8 +1075,6 @@ def create_dashboard_app(
     reporter_initial_equity = initial_equity
     if not reporter_initial_equity and storage and brokers:
         try:
-            # Get current balance as approximation of initial equity
-            # (In a real system, you'd track this separately)
             total_balance = 0.0
             for broker in brokers.values():
                 try:
@@ -1067,8 +1082,18 @@ def create_dashboard_app(
                     total_balance += (balance_info.get('equity', 0.0) or balance_info.get('portfolio_value', 0.0) or balance_info.get('balance', 0.0))
                 except:
                     pass
-            # Use a reasonable default if we can't get balance
-            reporter_initial_equity = total_balance if total_balance > 0 else 10000.0
+            # Initial equity = current balance minus realised agent P&L.
+            # Using current balance as "initial" double-counted profits and
+            # made the equity curve sit ~one account above the equity card.
+            realized = 0.0
+            try:
+                realized = sum((t.get('pnl', 0) or 0) for t in storage.get_all_trades(limit=10000)
+                               if t.get('status') == 'closed'
+                               and '_sync' not in str(t.get('strategy') or '').lower())
+            except Exception:
+                pass
+            derived = total_balance - realized
+            reporter_initial_equity = derived if derived > 0 else 10000.0
         except:
             reporter_initial_equity = 10000.0
     
@@ -1181,7 +1206,7 @@ def _generate_unified_dashboard_html(report_data: Optional[Dict] = None) -> str:
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="theme-color" content="#0a0e1a">
-<title>SmartTrader Dashboard</title>
+<title>SmartTrader - Unified Dashboard</title>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
 <style>
@@ -1563,7 +1588,7 @@ const fmtPct = n => n==null?'-':(n>=0?'+':'')+parseFloat(n).toFixed(2)+'%';
 const fmtN = (n,d=2) => n==null?'-':parseFloat(n).toFixed(d);
 function pClass(n) {{ return n>0.001?'ppos':n<-0.001?'pneg':'pzero'; }}
 function mClass(n) {{ return n>0.001?'pos':n<-0.001?'neg':''; }}
-function fmtDate(s) {{ if(!s) return '-'; const d=new Date(s); return isNaN(d)?s:d.toLocaleTimeString('en-AU',{{hour:'2-digit',minute:'2-digit',second:'2-digit'}}); }}
+function fmtDate(s) {{ if(!s) return '-'; const d=new Date(s); return isNaN(d)?s:d.toLocaleString('en-AU',{{day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit'}}); }}
 
 // = Metric update =
 function setM(id,val,cls) {{ const el=document.getElementById(id); if(!el) return; el.textContent=val; el.className='mc-val '+(cls||''); }}
@@ -1707,7 +1732,7 @@ function updateTrades(trades) {{
       <td class="mono">${{qty}}</td>
       <td class="mono">${{price}}</td>
       <td class="${{pClass(pnl)}}">${{fmt$(pnl)}}</td>
-      <td>${{srcBadge}}</td>
+      <td>${{srcBadge}}<div style="color:var(--text3);font-size:11px">${{t.strategy||''}}</div></td>
     </tr>`;
   }}).join('');
   if(hasSync) document.getElementById('importedBanner').style.display='flex';

@@ -9,7 +9,7 @@ from src.strategies.trend_following import TrendFollowingStrategy
 
 def create_backtest_data(length=200):
     """Create sample data for backtesting"""
-    dates = pd.date_range(start='2023-01-01', periods=length, freq='1H')
+    dates = pd.date_range(start='2023-01-01', periods=length, freq='1h')
     trend = np.linspace(100, 110, length)
     noise = np.random.randn(length) * 0.5
     prices = trend + noise

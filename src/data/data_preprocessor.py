@@ -149,17 +149,17 @@ class DataPreprocessor:
         
         # Convert timeframe to pandas offset
         timeframe_map = {
-            '1m': '1T',
-            '5m': '5T',
-            '15m': '15T',
-            '30m': '30T',
-            '1h': '1H',
-            '4h': '4H',
+            '1m': '1min',
+            '5m': '5min',
+            '15m': '15min',
+            '30m': '30min',
+            '1h': '1h',
+            '4h': '4h',
             '1d': '1D',
             '1w': '1W'
         }
         
-        offset = timeframe_map.get(timeframe, '1H')
+        offset = timeframe_map.get(timeframe, '1h')
         
         resampled = df.resample(offset).agg({
             'open': 'first',

@@ -29,6 +29,7 @@ class WalkForwardResult:
     live_params: Optional[Dict]     # params chosen on the most recent training window
     oos_daily_returns: pd.Series = field(repr=False, default_factory=pd.Series)
     exposure: float = 0.0
+    oos_trades: pd.DataFrame = field(repr=False, default_factory=pd.DataFrame)
 
 
 def sample_params(space: Dict, n: int, rng: np.random.Generator) -> List[Dict]:
@@ -95,9 +96,13 @@ def walk_forward(
     max_leverage: float = 10.0,
     risk_frac: float = 0.01,
     seed: int = 7,
+    take_profit_r: float = 0.0,
 ) -> WalkForwardResult:
     rng = np.random.default_rng(seed)
-    params = [normalize_params(strategy, p) for p in sample_params(space, samples, rng)]
+    # take_profit_r is NOT sampled: it is the single human-owned value from
+    # risk_limits.yaml, identical in backtest and live (issue #7 parity).
+    params = [dict(normalize_params(strategy, p), take_profit_r=float(take_profit_r))
+              for p in sample_params(space, samples, rng)]
     runs: List[BacktestResult] = [
         run_backtest(df, generate(strategy, df, p), cost, risk_frac=risk_frac,
                      allow_short=allow_short, max_leverage=max_leverage)
@@ -129,7 +134,9 @@ def walk_forward(
         oos_trades.append(t)
         oos_returns.append(rets)
         folds.append({
-            'test_start': str(test_start.date()), 'params': params[best], 'trades': int(len(t)),
+            'test_start': str(test_start.date()),
+            'params': {k: v for k, v in params[best].items() if k != 'take_profit_r'},
+            'trades': int(len(t)),
             'return_pct': float((1 + rets).prod() - 1) * 100 if len(rets) else 0.0,
         })
 
@@ -147,6 +154,8 @@ def walk_forward(
     exposure = runs[latest].exposure if latest is not None else 0.0
     return WalkForwardResult(
         symbol=symbol, asset_class=asset_class, strategy=strategy, timeframe=timeframe,
-        oos=oos, folds=folds, live_params=params[latest] if latest is not None else None,
-        oos_daily_returns=all_returns, exposure=exposure,
+        oos=oos, folds=folds,
+        live_params=({k: v for k, v in params[latest].items() if k != 'take_profit_r'}
+                     if latest is not None else None),
+        oos_daily_returns=all_returns, exposure=exposure, oos_trades=all_trades,
     )

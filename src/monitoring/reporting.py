@@ -87,6 +87,10 @@ class TradingReporter:
             'strategy_leaderboard': strategy_leaderboard,
             'agent_trade_count': len(agent_closed),
             'sync_trade_count': len(closed_trades) - len(agent_closed),
+            'initial_equity': self.initial_equity,
+            'last_trade_at': (max((self._parse_time(t.get('exit_time') or t.get('entry_time'))
+                                   for t in agent_closed), default=None).isoformat()
+                              if agent_closed else None),
             'last_updated': now.isoformat()
         }
     
@@ -216,7 +220,8 @@ class TradingReporter:
                 'trades': 0,
                 'win_rate': 0.0,
                 'winning_trades': 0,
-                'losing_trades': 0
+                'losing_trades': 0,
+                'profit_factor': 0.0,
             }
         
         # Exclude $0-P&L unresolved imports from period stats
@@ -229,6 +234,8 @@ class TradingReporter:
         # Calculate gain % vs initial equity
         gain_pct = (profit / self.initial_equity * 100) if self.initial_equity else 0.0
         
+        total_profit = sum(t.get('pnl', 0) for t in winning)
+        total_loss = abs(sum(t.get('pnl', 0) for t in losing))
         return {
             'gain': profit,
             'gain_pct': gain_pct,
@@ -236,7 +243,10 @@ class TradingReporter:
             'trades': len(eff),
             'win_rate': (len(winning) / len(eff) * 100) if eff else 0.0,
             'winning_trades': len(winning),
-            'losing_trades': len(losing)
+            'losing_trades': len(losing),
+            # Same formula as general info, so period PF reconciles with the card.
+            'profit_factor': (total_profit / total_loss) if total_loss > 0
+                             else (999.0 if total_profit > 0 else 0.0),
         }
     
     def _calculate_advanced_stats(self, closed_trades: List[Dict]) -> Dict:

@@ -114,9 +114,10 @@ def test_risk_is_clamped_and_derisked(governor):
 
     governor.update_equity(100_000, now=datetime(2026, 1, 5, tzinfo=timezone.utc))
     assert governor.approve(_proposal(risk_pct=5.0), [], 100_000).risk_pct == pytest.approx(1.0)
-    # 7% DD a few weeks later (fresh day/week, so only the drawdown de-risk applies)
-    governor.update_equity(93_000, now=datetime(2026, 2, 2, tzinfo=timezone.utc))
-    d = governor.approve(_proposal(risk_pct=1.0), [], 93_000)
+    # 4% DD a few weeks later: past de-risk start (2.5%), below halt (5%),
+    # fresh day/week so only the drawdown de-risk applies.
+    governor.update_equity(96_000, now=datetime(2026, 2, 2, tzinfo=timezone.utc))
+    d = governor.approve(_proposal(risk_pct=1.0), [], 96_000)
     assert d.approved and d.risk_pct < 1.0
 
 

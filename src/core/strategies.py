@@ -60,6 +60,7 @@ def donchian_trend(df: pd.DataFrame, p: Dict) -> SignalFrame:
         atr_s=a,
         warmup=max(entry_n, trend_n, 20) + 1,
         trail_atr=float(p.get('trail_atr', 0.0)),
+        take_profit_r=float(p.get('take_profit_r', 0.0)),
     )
 
 
@@ -80,6 +81,7 @@ def ema_trend(df: pd.DataFrame, p: Dict) -> SignalFrame:
         atr_s=a,
         warmup=slow_n + 1,
         trail_atr=float(p.get('trail_atr', 0.0)),
+        take_profit_r=float(p.get('take_profit_r', 0.0)),
     )
 
 
@@ -98,6 +100,7 @@ def rsi_reversion(df: pd.DataFrame, p: Dict) -> SignalFrame:
         atr_s=a,
         warmup=int(p['trend_ema']) + 1,
         max_bars=int(p['max_bars']),
+        take_profit_r=float(p.get('take_profit_r', 0.0)),
     )
 
 

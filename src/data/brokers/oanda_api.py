@@ -174,6 +174,26 @@ class OANDABroker(BaseBroker):
             logger.error(f"Error fetching current price for {symbol}: {e}")
             return 0.0
 
+    def get_quote(self, symbol: str) -> Dict:
+        """Live bid/ask for pre-trade spread checks."""
+        if not self.ensure_connected():
+            return {}
+        try:
+            symbol = self._to_oanda_fmt(symbol)
+            response = self.session.get(
+                f"{self.base_url}/v3/accounts/{self.account_id}/pricing",
+                params={'instruments': symbol})
+            response.raise_for_status()
+            prices = response.json().get('prices', [])
+            if not prices:
+                return {}
+            price = prices[0]
+            return {'bid': float(price.get('bids', [{}])[0].get('price', 0)),
+                    'ask': float(price.get('asks', [{}])[0].get('price', 0))}
+        except Exception as e:
+            logger.error(f"Error fetching OANDA quote for {symbol}: {e}")
+            return {}
+
     def _get_account_details(self) -> Optional[Dict]:
         """Fetch full account details from OANDA."""
         try:
@@ -198,7 +218,8 @@ class OANDABroker(BaseBroker):
                 'margin_used': float(account.get('marginUsed', 0)),
                 'margin_available': float(account.get('marginAvailable', 0)),
                 'unrealized_pnl': float(account.get('unrealizedPL', 0)),
-                'currency': account.get('currency', 'USD')
+                'currency': account.get('currency', 'USD'),
+                'account_id': self.account_id,
             }
         except Exception as e:
             logger.error(f"Error fetching OANDA account balance: {e}")

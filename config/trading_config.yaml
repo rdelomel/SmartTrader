@@ -14,7 +14,7 @@
 # Signal Log Mode
 # When true: all signals are logged to logs/signals.jsonl but NO orders are placed
 # Use this for 2 weeks to calibrate thresholds before turning it off
-signal_log_mode: false  # LIVE TRADING ENABLED
+signal_log_mode: true  # legacy retired (issue #13): log only, NO orders
 
 # Broker sync (startup)
 # When sync_filled_order_history is true, Alpaca/OANDA filled orders are imported
@@ -31,7 +31,7 @@ broker_sync:
 
 # Aggressive Trading Mode
 aggressive_mode:
-  enabled: true
+  enabled: false  # legacy retired (issue #13)
   target_monthly_return: 3.0     # Realistic: 3% per MONTH
   max_drawdown: 10
   use_drl: false                 # Re-enable once baseline is profitable

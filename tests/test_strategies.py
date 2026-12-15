@@ -10,7 +10,7 @@ from src.strategies.base_strategy import Signal
 
 def create_sample_data(length=100):
     """Create sample OHLCV data"""
-    dates = pd.date_range(start='2023-01-01', periods=length, freq='1H')
+    dates = pd.date_range(start='2023-01-01', periods=length, freq='1h')
     prices = 100 + np.cumsum(np.random.randn(length) * 0.5)
     
     data = pd.DataFrame({

@@ -77,3 +77,6 @@ secrets/
 *.key
 *.pem
 
+
+# Binaries do not belong in the repo (issue #16)
+*.exe

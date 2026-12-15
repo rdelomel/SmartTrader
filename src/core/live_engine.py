@@ -23,6 +23,7 @@ import yaml
 from ..data.brokers.base_broker import OrderSide, OrderType
 from .config_manager import LIVE_PATH, load_space, validate_live_config
 from .data import HistoryProvider, latest_closed_bars
+from .costs import cost_for
 from .risk_governor import OpenPosition, RiskGovernor, TradeProposal, load_limits
 from .strategies import generate
 from .integrity_sync import full_integrity_pass, close_stale_local_opens
@@ -41,8 +42,19 @@ STATE_PATH = os.path.join('data', 'live_engine_state.json')
 EVENT_LOG = os.path.join('data', 'live_engine_events.jsonl')
 EQUITY_LOG = os.path.join('data', 'equity_curve.jsonl')
 EQUITY_SNAPSHOT_EVERY = pd.Timedelta(minutes=15)
-# Reward:risk multiple for broker-side take profit on entry. 0 disables TP.
-TAKE_PROFIT_R = float(os.environ.get('SMARTTRADER_TP_R', '2.0') or 0)
+# Take profit comes from ONE place: config/risk_limits.yaml per_trade.take_profit_r,
+# the same value walk-forward/backtest use (issue #7 parity). Default 0 = no
+# fixed TP, matching the evidence strategies were selected on. The old
+# SMARTTRADER_TP_R env override is deliberately ignored: it silently made live
+# behaviour differ from every backtest.
+TAKE_PROFIT_R = 0.0
+
+
+def resolve_take_profit_r(limits: Optional[Dict] = None) -> float:
+    if os.environ.get('SMARTTRADER_TP_R'):
+        log.warning('SMARTTRADER_TP_R is ignored; set per_trade.take_profit_r in '
+                    'config/risk_limits.yaml so backtest and live stay identical')
+    return float((limits or {}).get('per_trade', {}).get('take_profit_r', 0.0) or 0.0)
 
 
 
@@ -85,6 +97,7 @@ class EngineState:
     last_fetch: Dict[str, str] = field(default_factory=dict)
     pending: Dict[str, Dict] = field(default_factory=dict)
     counters: Dict[str, int] = field(default_factory=dict)
+    cooldown_until: Dict[str, str] = field(default_factory=dict)
 
 
 # ── pure decision logic (mirrors core.backtest step 3) ──────────────────────
@@ -95,6 +108,7 @@ def evaluate_bar(strategy: str, params: Dict, allow_short: bool, df: pd.DataFram
     i = len(df) - 1
     if i < sig.warmup:
         return None
+    stop_updated = False
     if pos is not None:
         pos.bars_held += 1
         a = sig.atr[i]
@@ -107,18 +121,18 @@ def evaluate_bar(strategy: str, params: Dict, allow_short: bool, df: pd.DataFram
                 new_stop = min(pos.stop, pos.extreme + sig.trail_atr * a)
             if new_stop != pos.stop:
                 pos.stop = new_stop
-                self._push_broker_stop(pos)
+                stop_updated = True
         if sig.entry[i] == -pos.direction:
             new_dir = -pos.direction
             if new_dir > 0 or allow_short:
                 return {'type': 'reverse', 'direction': new_dir, 'stop_dist': float(sig.stop_dist[i]),
-                        'reason': 'reverse signal'}
-            return {'type': 'exit', 'reason': 'opposite signal'}
+                        'reason': 'reverse signal', 'stop_updated': stop_updated}
+            return {'type': 'exit', 'reason': 'opposite signal', 'stop_updated': stop_updated}
         if sig.max_bars and pos.bars_held >= sig.max_bars:
-            return {'type': 'exit', 'reason': 'time stop'}
+            return {'type': 'exit', 'reason': 'time stop', 'stop_updated': stop_updated}
         if (pos.direction > 0 and sig.exit_long[i]) or (pos.direction < 0 and sig.exit_short[i]):
-            return {'type': 'exit', 'reason': 'exit signal'}
-        return None
+            return {'type': 'exit', 'reason': 'exit signal', 'stop_updated': stop_updated}
+        return {'type': 'hold', 'stop_updated': stop_updated} if stop_updated else None
     d = int(sig.entry[i])
     sd = float(sig.stop_dist[i])
     if d != 0 and (d > 0 or allow_short) and np.isfinite(sd) and sd > 0:
@@ -176,6 +190,14 @@ class LiveEngine:
             name: RiskGovernor(self.limits, os.path.join(governor_dir, f'governor_state_{name}.json'))
             for name in brokers
         }
+        # Portfolio-wide governor (issue #11): one set of caps across ALL
+        # brokers, fed total equity. Per-broker governors remain for status
+        # only; approval and halts come from this one.
+        self.portfolio_governor = RiskGovernor(
+            self.limits, os.path.join(governor_dir, 'governor_state_portfolio.json'))
+        self.take_profit_r = resolve_take_profit_r(self.limits)
+        self._last_broker_positions: Dict[str, Optional[Dict]] = {}
+        self._last_stop_reconcile_hour: Optional[str] = None
         self.provider = provider or HistoryProvider(
             cache_dir=os.path.join('data', 'live_history'), max_age_hours=0.05,
             oanda_broker=brokers.get('oanda'),
@@ -210,7 +232,7 @@ class LiveEngine:
     def add_broker(self, name: str, broker) -> None:
         """Register a broker that connected after startup (shared dict, governor, history provider)."""
         self.brokers[name] = broker
-        if name not in self.governors:
+        if name not in self.governors:  # status-only; portfolio governor already covers it
             self.governors[name] = RiskGovernor(
                 self.limits, os.path.join(self.governor_dir, f'governor_state_{name}.json'))
         if name == 'oanda':
@@ -277,12 +299,17 @@ class LiveEngine:
             if eq <= 0:
                 continue
             equities[name] = eq
-            if 'flatten_all' in self.governors[name].update_equity(eq, now):
-                self._flatten(name, now, self.governors[name].state.halt_reason)
+            self.governors[name].update_equity(eq, now)  # status only
+
+        if equities and 'flatten_all' in self.portfolio_governor.update_equity(sum(equities.values()), now):
+            for name in list(equities):
+                self._flatten(name, now, self.portfolio_governor.state.halt_reason)
 
         self._snapshot_equity(equities, now)
         broker_positions = {n: self._broker_positions(n) for n in equities}
+        self._last_broker_positions = broker_positions
         self._reconcile(broker_positions, now)
+        self._reconcile_broker_stops(now)
         # Close DB opens that disappeared at the broker (manual close on OANDA, etc.)
         try:
             closed = close_stale_local_opens(self.storage, self.brokers, now=now)
@@ -305,6 +332,9 @@ class LiveEngine:
             'equity': equities or {},
             'governor': {n: {'halted': g.state.halted, 'reason': g.state.halt_reason,
                              'peak_equity': g.state.peak_equity} for n, g in self.governors.items()},
+            'portfolio_governor': {'halted': self.portfolio_governor.state.halted,
+                                   'reason': self.portfolio_governor.state.halt_reason,
+                                   'peak_equity': self.portfolio_governor.state.peak_equity},
         }
 
     # ── broker views ─────────────────────────────────────────────────────────
@@ -323,6 +353,9 @@ class LiveEngine:
                 'direction': 1 if str(p.get('side', 'buy')).lower() == 'buy' else -1,
                 'units': float(p.get('quantity', 0) or 0),
                 'entry_price': float(p.get('entry_price', 0) or 0),
+                'stop_loss': p.get('stop_loss'),
+                'take_profit': p.get('take_profit'),
+                'broker_trade_id': p.get('broker_trade_id') or p.get('trade_id'),
             }
         return out
 
@@ -409,6 +442,16 @@ class LiveEngine:
             action = evaluate_bar(strategy, params, allow_short, df, pos)
             if pos is not None:
                 self._put(pos)
+                if action and action.get('stop_updated'):
+                    self._push_broker_stop(pos)
+            if action and action['type'] == 'hold':
+                action = None
+            if action and action['type'] in ('enter', 'reverse'):
+                blocked = self._entry_blocked(sym, entry['asset_class'], now)
+                if blocked:
+                    self._count(f'rejected: {blocked}')
+                    self._event('entry_blocked', symbol=sym, reason=blocked)
+                    action = None
 
             if action and action['type'] in ('enter', 'reverse') and (last is None or entry.get('exit_only')):
                 # Never act on an entry seen on the first evaluation after start-up (stale) or for
@@ -427,6 +470,63 @@ class LiveEngine:
                 self.state.pending.pop(sym)  # entry signal went stale without a fill
                 self._count('entry_expired')
 
+    # ── entry guards / broker stops ──────────────────────────────────────────
+    def _entry_blocked(self, sym: str, asset_class: str, now: datetime) -> Optional[str]:
+        until = self.state.cooldown_until.get(sym)
+        if until and now < datetime.fromisoformat(until):
+            return 'cooldown after stop-out'
+        if asset_class in ('forex', 'metals'):
+            cutoff = int(self.limits.get('entry_controls', {}).get('fx_no_entry_friday_utc_hour', 18))
+            wd, h = now.weekday(), now.hour
+            if (wd == 4 and h >= cutoff) or wd == 5 or (wd == 6 and h < 22):
+                return 'weekend close filter'
+        return None
+
+    def _push_broker_stop(self, pos: Position) -> bool:
+        """Push ratcheted stop to the broker. Failures are logged + counted, never silent."""
+        broker = self.brokers.get(pos.broker)
+        modify = getattr(broker, 'modify_trade_exits', None)
+        bp = (self._last_broker_positions.get(pos.broker) or {}).get(symbol_key(pos.symbol)) or {}
+        trade_id = bp.get('broker_trade_id')
+        if modify is None or not trade_id:
+            self._count('broker_stop_unsupported')
+            self._event('broker_stop_unsupported', symbol=pos.symbol, broker=pos.broker,
+                        stop=pos.stop, note='local stop still enforced by engine')
+            log.warning('cannot push broker stop for %s on %s (no modify API/trade id); '
+                        'local stop %.5f still enforced', pos.symbol, pos.broker, pos.stop)
+            return False
+        try:
+            ok = bool(modify(trade_id, stop_loss=pos.stop, instrument=pos.symbol))
+        except Exception as e:
+            ok = False
+            self._event('broker_stop_failed', symbol=pos.symbol, error=str(e))
+            log.exception('broker stop update failed for %s', pos.symbol)
+        if ok:
+            self._count('broker_stop_updated')
+            self._event('broker_stop_updated', symbol=pos.symbol, stop=pos.stop)
+        else:
+            self._count('broker_stop_failed')
+            self._event('broker_stop_failed', symbol=pos.symbol, stop=pos.stop)
+            log.error('broker stop update rejected for %s (stop %.5f)', pos.symbol, pos.stop)
+        return ok
+
+    def _reconcile_broker_stops(self, now: datetime) -> None:
+        """Hourly: verify broker-side stop exists and matches local; re-push if not."""
+        hour_key = now.strftime('%Y-%m-%dT%H')
+        if hour_key == self._last_stop_reconcile_hour:
+            return
+        self._last_stop_reconcile_hour = hour_key
+        for pos in self._positions().values():
+            bp = (self._last_broker_positions.get(pos.broker) or {}).get(symbol_key(pos.symbol))
+            if bp is None:
+                continue
+            broker_stop = bp.get('stop_loss')
+            tol = max(abs(pos.stop) * 1e-4, 1e-5)
+            if broker_stop is None or abs(float(broker_stop) - pos.stop) > tol:
+                self._event('broker_stop_mismatch', symbol=pos.symbol,
+                            local_stop=pos.stop, broker_stop=broker_stop)
+                self._push_broker_stop(pos)
+
     # ── execution ────────────────────────────────────────────────────────────
     def _execute_pending(self, equities: Dict[str, float], broker_positions: Dict, now: datetime) -> None:
         for sym, act in list(self.state.pending.items()):
@@ -444,77 +544,128 @@ class LiveEngine:
             if act['type'] == 'exit':
                 self.state.pending.pop(sym, None)
                 continue
-            done = self._open(act, equities[broker_name], broker_positions.get(broker_name) or {}, now)
+            done = self._open(act, equities, broker_positions, now)
             act['attempts'] += 1
             if done or act['attempts'] >= MAX_ORDER_ATTEMPTS:
                 self.state.pending.pop(sym, None)
 
-    def _governor_view(self, broker_name: str, broker_positions: Dict[str, Dict]) -> List[OpenPosition]:
-        managed = [p for p in self._positions().values() if p.broker == broker_name]
-        view = [OpenPosition(p.symbol, p.asset_class, p.direction, p.open_risk_pct()) for p in managed]
-        managed_keys = {symbol_key(p.symbol) for p in managed}
-        for key, bp in broker_positions.items():
-            if key not in managed_keys:
-                view.append(OpenPosition(bp['symbol'], self._asset_class_of(key, broker_name),
-                                         bp['direction'], FOREIGN_POSITION_RISK_PCT))
+    def _governor_view(self, equities: Dict[str, float],
+                       all_broker_positions: Dict[str, Optional[Dict]]) -> List[OpenPosition]:
+        """All open positions across brokers, risk as % of TOTAL portfolio equity."""
+        total = sum(equities.values()) or 1.0
+        view: List[OpenPosition] = []
+        managed_keys = set()
+        for p in self._positions().values():
+            managed_keys.add(symbol_key(p.symbol))
+            scale = equities.get(p.broker, 0.0) / total
+            view.append(OpenPosition(p.symbol, p.asset_class, p.direction, p.open_risk_pct() * scale))
+        for broker_name, broker_positions in all_broker_positions.items():
+            scale = equities.get(broker_name, 0.0) / total
+            for key, bp in (broker_positions or {}).items():
+                if key not in managed_keys:
+                    view.append(OpenPosition(bp['symbol'], self._asset_class_of(key, broker_name),
+                                             bp['direction'], FOREIGN_POSITION_RISK_PCT * scale))
         return view
 
-    def _open(self, act: Dict, equity: float, broker_positions: Dict[str, Dict], now: datetime) -> bool:
+    def _open(self, act: Dict, equities: Dict[str, float],
+              all_broker_positions: Dict[str, Optional[Dict]], now: datetime) -> bool:
         sym, ac, d = act['symbol'], act['asset_class'], int(act['direction'])
         broker_name = BROKER_FOR[ac]
         broker = self.brokers[broker_name]
+        equity = equities[broker_name]           # this broker's equity (sizing)
+        total_equity = sum(equities.values())     # portfolio equity (governor)
+        blocked = self._entry_blocked(sym, ac, now)
+        if blocked:
+            self._count(f'rejected: {blocked}')
+            self._event('entry_blocked', symbol=sym, reason=blocked)
+            return True
         price = self._price(sym, broker_name)
         if price <= 0:
             return False
+
+        # Pre-trade spread check (issue #14): reject if live spread is far
+        # wider than the cost model the strategy was backtested with.
+        exec_cfg = self.limits.get('execution', {}) or {}
+        model_spread_bps = cost_for(ac).spread_bps
+        spread_bps = None
+        get_quote = getattr(broker, 'get_quote', None)
+        if get_quote is not None:
+            try:
+                quote = get_quote(sym) or {}
+                bid, ask = float(quote.get('bid') or 0), float(quote.get('ask') or 0)
+                if bid > 0 and ask > bid:
+                    spread_bps = (ask - bid) / ((ask + bid) / 2) * 1e4
+            except Exception as e:
+                self._event('quote_error', symbol=sym, error=str(e))
+        if spread_bps is not None and spread_bps > float(exec_cfg.get('max_spread_multiple', 2.0)) * model_spread_bps:
+            self._count('rejected: spread too wide')
+            self._event('entry_rejected', symbol=sym, reasons=['spread too wide'],
+                        spread_bps=round(spread_bps, 2), model_spread_bps=model_spread_bps)
+            return True
+
         stop = price - d * act['stop_dist']
-        decision = self.governors[broker_name].approve(
-            TradeProposal(sym, ac, d, price, stop, act['risk_pct']),
-            self._governor_view(broker_name, broker_positions), equity,
+        # Governor sees risk as % of TOTAL portfolio equity (issue #11).
+        scale = equity / total_equity if total_equity > 0 else 1.0
+        decision = self.portfolio_governor.approve(
+            TradeProposal(sym, ac, d, price, stop, act['risk_pct'] * scale),
+            self._governor_view(equities, all_broker_positions), total_equity,
         )
         if not decision.approved:
             self._count('rejected: ' + decision.reasons[0])
             self._event('entry_rejected', symbol=sym, reasons=decision.reasons)
             return True
-        units = order_units(sym, ac, decision.notional, price)
+        risk_pct_broker = decision.risk_pct / scale if scale > 0 else decision.risk_pct
+        stop_frac = act['stop_dist'] / price
+        notional = equity * (risk_pct_broker / 100) / stop_frac if stop_frac > 0 else 0.0
+        units = order_units(sym, ac, notional, price)
         if units <= 0:
             self._count('rejected: size rounds to zero')
             return True
 
-        # Always attach broker-side stop on OANDA (and TP when TAKE_PROFIT_R > 0).
+        # Always attach broker-side stop (and TP only when take_profit_r > 0,
+        # the same value backtests use).
         hard_stop = round(stop, 5)
         hard_tp = None
-        if TAKE_PROFIT_R and TAKE_PROFIT_R > 0 and act['stop_dist'] > 0:
-            hard_tp = round(price + d * act['stop_dist'] * TAKE_PROFIT_R, 5)
-        place_kwargs = dict(
+        if self.take_profit_r > 0 and act['stop_dist'] > 0:
+            hard_tp = round(price + d * act['stop_dist'] * self.take_profit_r, 5)
+        res = broker.place_order(
             symbol=sym,
             side=OrderSide.BUY if d > 0 else OrderSide.SELL,
             quantity=units,
             order_type=OrderType.MARKET,
-            stop_loss=hard_stop if broker_name == 'oanda' else hard_stop,
-            take_profit=hard_tp if broker_name == 'oanda' else hard_tp,
+            stop_loss=hard_stop,
+            take_profit=hard_tp,
         )
-        res = broker.place_order(**place_kwargs)
         if not res or not res.get('success'):
             self._count('order_failed')
             self._event('order_failed', symbol=sym, error=(res or {}).get('error'))
             return False
 
         fill = float(res.get('price') or 0.0) or price
+        # Fill slippage vs pre-trade price, logged against the cost model.
+        slippage_bps = d * (fill - price) / price * 1e4 if price > 0 else 0.0
+        self._event('fill_slippage', symbol=sym, slippage_bps=round(slippage_bps, 2),
+                    model_spread_bps=model_spread_bps,
+                    spread_bps=round(spread_bps, 2) if spread_bps is not None else None)
+        if slippage_bps > float(exec_cfg.get('max_slippage_bps', 25.0)):
+            self._count('slippage_alert')
+            log.error('fill slippage %.1fbps on %s exceeds max %.1fbps',
+                      slippage_bps, sym, float(exec_cfg.get('max_slippage_bps', 25.0)))
         stop = fill - d * act['stop_dist']
         take_profit = None
-        if TAKE_PROFIT_R and TAKE_PROFIT_R > 0 and act['stop_dist'] > 0:
-            take_profit = fill + d * act['stop_dist'] * TAKE_PROFIT_R
+        if self.take_profit_r > 0 and act['stop_dist'] > 0:
+            take_profit = fill + d * act['stop_dist'] * self.take_profit_r
         trade_id = f'v2-{symbol_key(sym)}-{now.strftime("%Y%m%d%H%M%S")}'
         pos = Position(
             symbol=sym, asset_class=ac, broker=broker_name, strategy=act['strategy'], timeframe=act['timeframe'],
             params=act['params'], allow_short=act['allow_short'], direction=d, units=units, entry_price=fill,
             entry_time=now.isoformat(), stop=stop, initial_stop_dist=act['stop_dist'], extreme=fill,
-            risk_pct=decision.risk_pct, trade_id=trade_id,
+            risk_pct=risk_pct_broker, trade_id=trade_id,
         )
         self._put(pos)
         self._count('entries')
         self._event('entry', symbol=sym, direction=d, units=units, price=fill, stop=stop,
-                    take_profit=take_profit, risk_pct=round(decision.risk_pct, 3), equity=round(equity, 2),
+                    take_profit=take_profit, risk_pct=round(risk_pct_broker, 3), equity=round(equity, 2),
                     strategy=act.get('strategy'), notes=decision.reasons)
         if self.storage:
             self.storage.store_trade({
@@ -543,6 +694,11 @@ class LiveEngine:
         pnl = pnl_usd(pos.symbol, pos.asset_class, pos.direction, pos.units, pos.entry_price, exit_px)
         notional = pos.units * pos.entry_price
         self.state.positions.pop(pos.symbol, None)
+        if reason == 'stop':
+            bars = int(self.limits.get('entry_controls', {}).get('cooldown_bars_after_stop', 3))
+            if bars > 0:
+                until = now + bars * BAR_SPAN.get(pos.timeframe, BAR_SPAN['4h']).to_pytimedelta()
+                self.state.cooldown_until[pos.symbol] = until.isoformat()
         self._count(f'exit: {reason}')
         self._event('exit', symbol=pos.symbol, reason=reason, price=exit_px, pnl=round(pnl, 2))
         if self.storage:
