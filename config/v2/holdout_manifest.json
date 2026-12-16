@@ -1,0 +1,139 @@
+{
+  "combined_sha256": "a1f68e5c07e13a5cc9f9616035c9ba3c142e89c7861685449ecff2c688cdee37",
+  "files_sha256": {
+    "config/v2/live_strategy.yaml": "dd26fa58fc47e615948b63515a439d41e38f5dea3e885567604699745420047e",
+    "config/v2/risk_limits.yaml": "45e3067d0fd471014ea063b8bd5a1e411d2ee12317ce46752081e3ee6c4afa92",
+    "config/v2/strategy_space.yaml": "2702218b5561aff69bfff0a9c1335e1c78358b7dedb1f3585b0b491a97e55224",
+    "scripts/scan_universe.py": "028de5fa0a6fc0ae2449eb24d89402c65e9a4857f460f402f4ed11efa3b55646",
+    "src/core/config_v2.py": "0e339832d62d097973664ae47f609bfc208da498e78e1bd01d4cb0e3c046f76e",
+    "src/core/costs.py": "120c5180a0a91e79f147d6a7b6c0e0dcf2911b3be9c0a6dfeb6c901ce51a192c",
+    "src/core/governor_v2.py": "976118ad31f82d52f4de9527b71d02117c8c6e85155b2a1b594d41bdeb25419f",
+    "src/core/live_engine_v2.py": "1c14b15453eaf085e39e0320b7c7a4a71dbd866960a28442501d0873f377edf1",
+    "src/core/strategies.py": "cb665d25d23041aff4e8178c9af79fb054e5bf13313f9a54b9ea7fef70ebc9e7",
+    "src/core/universe_scanner.py": "3977fb045e0c7b700fc563f3f51b912bf732445d1dcaad186f98dc1766c90e6f"
+  },
+  "frozen_at": "2026-12-16",
+  "judge_from": "2026-12-16",
+  "note": "V2 judged only on forward paper data from 2026-12-16. V1 holdout (config/holdout_manifest.json) is separate and untouched. Do not tune v2 on v1 holdout results and claim overlapping period as clean evidence.",
+  "strategies": [
+    {
+      "allow_short": true,
+      "asset_class": "forex",
+      "params": {
+        "exit_ma": 3,
+        "lower": 28.198,
+        "max_bars": 6,
+        "rsi_n": 4,
+        "stop_atr": 3.71,
+        "trend_ema": 129,
+        "upper": 83.808
+      },
+      "probation": true,
+      "risk_pct": 0.45,
+      "strategy": "rsi_reversion",
+      "symbol": "AUD_USD",
+      "timeframe": "4h"
+    },
+    {
+      "allow_short": true,
+      "asset_class": "forex",
+      "params": {
+        "entry_n": 42,
+        "exit_n": 12,
+        "stop_atr": 4.621,
+        "trail_atr": 0.026,
+        "trend_ema": 75
+      },
+      "probation": true,
+      "risk_pct": 0.4,
+      "strategy": "donchian_trend",
+      "symbol": "NZD_USD",
+      "timeframe": "4h"
+    },
+    {
+      "allow_short": true,
+      "asset_class": "forex",
+      "params": {
+        "exit_ma": 14,
+        "lower": 25.051,
+        "max_bars": 12,
+        "rsi_n": 6,
+        "stop_atr": 3.789,
+        "trend_ema": 237,
+        "upper": 91.942
+      },
+      "probation": true,
+      "risk_pct": 0.45,
+      "strategy": "rsi_reversion",
+      "symbol": "USD_JPY",
+      "timeframe": "4h"
+    },
+    {
+      "allow_short": true,
+      "asset_class": "metals",
+      "params": {
+        "entry_n": 105,
+        "exit_n": 18,
+        "stop_atr": 3.838,
+        "trail_atr": 0.22,
+        "trend_ema": 111
+      },
+      "probation": false,
+      "risk_pct": 0.7,
+      "strategy": "donchian_trend",
+      "symbol": "XAU_USD",
+      "timeframe": "4h"
+    },
+    {
+      "allow_short": false,
+      "asset_class": "stocks",
+      "params": {
+        "entry_n": 120,
+        "exit_n": 17,
+        "stop_atr": 4.8,
+        "trail_atr": 0.026,
+        "trend_ema": 144
+      },
+      "probation": false,
+      "risk_pct": 0.95,
+      "strategy": "donchian_trend",
+      "symbol": "AAPL",
+      "timeframe": "1d"
+    },
+    {
+      "allow_short": false,
+      "asset_class": "stocks",
+      "params": {
+        "entry_n": 42,
+        "exit_n": 12,
+        "stop_atr": 4.621,
+        "trail_atr": 0.026,
+        "trend_ema": 75
+      },
+      "probation": true,
+      "risk_pct": 0.9,
+      "strategy": "donchian_trend",
+      "symbol": "MSFT",
+      "timeframe": "1d"
+    },
+    {
+      "allow_short": false,
+      "asset_class": "stocks",
+      "params": {
+        "exit_ma": 13,
+        "lower": 16.655,
+        "max_bars": 14,
+        "rsi_n": 2,
+        "stop_atr": 2.785,
+        "trend_ema": 177,
+        "upper": 92.929
+      },
+      "probation": false,
+      "risk_pct": 1.0,
+      "strategy": "rsi_reversion",
+      "symbol": "NVDA",
+      "timeframe": "1d"
+    }
+  ],
+  "version": 2
+}

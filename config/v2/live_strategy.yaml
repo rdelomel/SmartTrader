@@ -1,0 +1,172 @@
+# SmartTrader V2 live strategies. risk_pct is FULL risk; probation strategies
+# trade at allocation.probation_risk_multiplier (0.5) enforced by LiveEngineV2.
+version: 2
+generated_at: '2026-12-16'
+generated_by: musette_v2_evidence_scaled
+data_source: yahoo
+portfolio_estimate_oos:
+  note: 'Scaled estimate, not a backtest: v1 OOS CAGR 1.929% / max DD 2.169% at effective
+    risk sum 1.771%; v2 effective risk sum 3.75% (2.12x) implies ~4.1% CAGR and ~4.7%
+    max DD if edge holds. 10% income at 5% DD is NOT supported by current evidence.'
+  v1_cagr_pct: 1.929
+  v1_max_drawdown_pct: 2.169
+  risk_scale_vs_v1: 2.12
+  scaled_cagr_pct_estimate: 4.1
+  scaled_max_drawdown_pct_estimate: 4.7
+strategies:
+- symbol: AUD_USD
+  asset_class: forex
+  strategy: rsi_reversion
+  timeframe: 4h
+  params:
+    rsi_n: 4
+    lower: 28.198
+    upper: 83.758
+    trend_ema: 129
+    exit_ma: 3
+    stop_atr: 3.71
+    max_bars: 6
+  risk_pct: 0.45
+  allow_short: true
+  probation: true
+  oos:
+    trades: 67.0
+    profit_factor: 1.525
+    expectancy_r: 0.065
+    win_rate_pct: 70.149
+    sharpe: 0.837
+    max_drawdown_pct: 1.852
+    pct_profitable_folds: 60.0
+- symbol: NZD_USD
+  asset_class: forex
+  strategy: donchian_trend
+  timeframe: 4h
+  params:
+    entry_n: 42
+    exit_n: 12
+    stop_atr: 4.621
+    trail_atr: 0.026
+    trend_ema: 75
+  risk_pct: 0.4
+  allow_short: true
+  probation: true
+  oos:
+    trades: 61.0
+    profit_factor: 1.839
+    expectancy_r: 0.063
+    win_rate_pct: 52.459
+    sharpe: 1.172
+    max_drawdown_pct: 1.084
+    pct_profitable_folds: 60.0
+- symbol: USD_JPY
+  asset_class: forex
+  strategy: rsi_reversion
+  timeframe: 4h
+  params:
+    rsi_n: 6
+    lower: 25.051
+    upper: 91.942
+    trend_ema: 237
+    exit_ma: 14
+    stop_atr: 3.789
+    max_bars: 12
+  risk_pct: 0.45
+  allow_short: true
+  probation: true
+  oos:
+    trades: 30.0
+    profit_factor: 1.904
+    expectancy_r: 0.066
+    win_rate_pct: 73.333
+    sharpe: 0.84
+    max_drawdown_pct: 1.687
+    pct_profitable_folds: 60.0
+- symbol: XAU_USD
+  asset_class: metals
+  strategy: donchian_trend
+  timeframe: 4h
+  params:
+    entry_n: 105
+    exit_n: 18
+    stop_atr: 3.838
+    trail_atr: 0.22
+    trend_ema: 111
+  risk_pct: 0.7
+  allow_short: true
+  probation: false
+  oos:
+    trades: 56.0
+    profit_factor: 3.24
+    expectancy_r: 0.075
+    win_rate_pct: 69.643
+    sharpe: 2.19
+    max_drawdown_pct: 0.417
+    pct_profitable_folds: 80.0
+- symbol: AAPL
+  asset_class: stocks
+  strategy: donchian_trend
+  timeframe: 1d
+  params:
+    entry_n: 120
+    exit_n: 17
+    stop_atr: 4.8
+    trail_atr: 0.026
+    trend_ema: 144
+  risk_pct: 0.95
+  allow_short: false
+  probation: false
+  oos:
+    trades: 88.0
+    profit_factor: 2.912
+    expectancy_r: 0.13
+    win_rate_pct: 59.091
+    sharpe: 0.828
+    max_drawdown_pct: 2.793
+    pct_profitable_folds: 60.0
+- symbol: MSFT
+  asset_class: stocks
+  strategy: donchian_trend
+  timeframe: 1d
+  params:
+    entry_n: 42
+    exit_n: 12
+    stop_atr: 4.621
+    trail_atr: 0.026
+    trend_ema: 75
+  risk_pct: 0.9
+  allow_short: false
+  probation: true
+  oos:
+    trades: 77.0
+    profit_factor: 2.065
+    expectancy_r: 0.127
+    win_rate_pct: 49.351
+    sharpe: 0.571
+    max_drawdown_pct: 3.19
+    pct_profitable_folds: 60.0
+- symbol: NVDA
+  asset_class: stocks
+  strategy: rsi_reversion
+  timeframe: 1d
+  params:
+    rsi_n: 2
+    lower: 16.655
+    upper: 92.929
+    trend_ema: 177
+    exit_ma: 13
+    stop_atr: 2.785
+    max_bars: 14
+  risk_pct: 1.0
+  allow_short: false
+  probation: false
+  oos:
+    trades: 110.0
+    profit_factor: 1.947
+    expectancy_r: 0.14
+    win_rate_pct: 76.364
+    sharpe: 0.835
+    max_drawdown_pct: 3.189
+    pct_profitable_folds: 70.0
+change_explanation: 'V2: same frozen strategy set/params as v1; evidence-scaled risk
+  (shrunk expectancy), probation enforced at 0.5x in engine, USD_JPY moved to probation
+  (30 OOS trades, below gate), gold capped. Judge only from 2026-12-16.'

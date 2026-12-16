@@ -1,0 +1,57 @@
+# SmartTrader V2 risk limits (human-owned). 5% DD halt, de-risk from 3.5%.
+# Correlation caps are by summed risk, enforced by RiskGovernorV2.
+account:
+  max_drawdown_halt_pct: 5.0
+  drawdown_derisk_start_pct: 3.5
+  daily_loss_pause_pct: 1.5
+  weekly_loss_pause_pct: 3.0
+per_trade:
+  max_risk_pct: 1.0
+  min_risk_pct: 0.05
+  default_risk_pct: 0.5
+  take_profit_r: 0.0
+portfolio:
+  max_open_risk_pct: 4.0
+  max_positions: 8
+  max_positions_per_asset_class:
+    forex: 4
+    metals: 2
+    crypto: 2
+    stocks: 4
+  max_leverage:
+    forex: 10.0
+    metals: 5.0
+    crypto: 1.0
+    stocks: 1.0
+  max_same_currency_exposure: 3
+  max_currency_direction_risk_pct: 1.75
+  max_combined_usd_equity_risk_pct: 3.0
+  max_single_strategy_risk_pct:
+    XAU_USD: 0.7
+    default: 1.0
+strategy_acceptance:
+  min_oos_trades: 50
+  min_oos_profit_factor: 1.15
+  min_oos_expectancy_r: 0.1
+  min_pct_profitable_folds: 0.7
+  max_oos_drawdown_pct_at_1pct_risk: 30.0
+holdout:
+  frozen_at: '2026-12-16'
+  judge_from: '2026-12-16'
+  manifest: config/v2/holdout_manifest.json
+  note: V2 judged only on post-2026-12-16 forward paper data; v1 holdout remains separate
+    and untouched.
+execution:
+  order_type: marketable_limit
+  max_spread_multiple: 2.0
+  max_slippage_bps: 25.0
+  limit_timeout_seconds: 180
+  fallback_to_market: false
+entry_controls:
+  cooldown_bars_after_stop: 3
+  fx_no_entry_friday_utc_hour: 18
+allocation:
+  target_portfolio_drawdown_pct: 4.0
+  max_risk_increase_per_update: 1.5
+  probation_risk_multiplier: 0.5
+version: 2

@@ -8,7 +8,9 @@ import time
 
 import yaml
 
+from .config_v2 import config_dir, config_paths, is_v2_dir, load_config_set
 from .live_engine import LiveEngine
+from .live_engine_v2 import LiveEngineV2
 
 log = logging.getLogger('smarttrader.v2')
 
@@ -153,7 +155,17 @@ def main() -> None:
     except Exception as e:
         log.error('Trade storage unavailable (%s); dashboard history disabled', e)
 
-    engine = LiveEngine(brokers, storage=storage)
+    cfg_dir = config_dir()
+    if is_v2_dir(cfg_dir):
+        _live, limits, space, warnings = load_config_set(cfg_dir)
+        for w in warnings:
+            log.warning('v2 config: %s', w)
+        engine = LiveEngineV2(brokers, storage=storage,
+                              config_path=config_paths(cfg_dir)['live_strategy'],
+                              limits=limits, space=space)
+        log.info('SmartTrader V2 config active from %s (paper unless live armed separately)', cfg_dir)
+    else:
+        engine = LiveEngine(brokers, storage=storage)
     app = _start_dashboard(storage, brokers)
     log.info('SmartTrader v2 engine started with brokers: %s', ', '.join(brokers))
 
