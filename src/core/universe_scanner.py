@@ -88,6 +88,32 @@ def score_candidate(symbol: str, asset_class: str, df: pd.DataFrame,
                           round(vol_q, 4), round(liquidity, 4), tilt, rationale)
 
 
+def normalise_liquidity(scores: List[CandidateScore],
+                        news_weight: float = 0.0) -> List[CandidateScore]:
+    """Rank liquidity as a percentile WITHIN each asset class.
+
+    Raw dollar-volume favours mega-cap stocks/ETFs over FX crosses (tick
+    volume) and smaller crypto, which would quietly turn the scanner into a
+    stocks-only picker as the universe widens. Percentile-within-class keeps
+    liquidity a tie-breaker inside a class, not a class selector. Score is
+    recomputed with the same weights/news cap as score_candidate.
+    """
+    weight = min(max(news_weight, 0.0), MAX_NEWS_WEIGHT)
+    by_class: Dict[str, List[CandidateScore]] = {}
+    for s in scores:
+        by_class.setdefault(s.asset_class, []).append(s)
+    for group in by_class.values():
+        ordered = sorted(group, key=lambda s: s.liquidity)
+        for i, s in enumerate(ordered):
+            pct = 0.5 if len(ordered) == 1 else i / (len(ordered) - 1)
+            base = 0.55 * s.trend + 0.25 * s.volatility_quality + 0.20 * pct
+            s.score = round((1 - weight) * base
+                            + weight * (0.5 + 0.5 * s.news_tilt), 4)
+            s.liquidity = round(pct, 4)
+            s.rationale += f'; liquidity pct-in-class {pct:.2f}'
+    return scores
+
+
 def select_universe(scores: List[CandidateScore], current: List[str], top_n: int = 8,
                     max_turnover: int = 2, incumbent_bonus: float = 0.05) -> Dict:
     """Top-N with hysteresis: incumbents get a bonus; at most max_turnover
@@ -157,6 +183,8 @@ def run_daily_scan(provider, space: Dict, current: List[str],
                                      float(cfg.get('news_weight', 0.0)) if news_provider else 0.0)
             if scored:
                 scores.append(scored)
+    scores = normalise_liquidity(
+        scores, float(cfg.get('news_weight', 0.0)) if news_provider else 0.0)
     selection = select_universe(scores, current, int(cfg.get('top_n', 8)),
                                 int(cfg.get('max_turnover_per_day', 2)),
                                 float(cfg.get('incumbent_bonus', 0.05)))

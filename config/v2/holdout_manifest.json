@@ -1,20 +1,20 @@
 {
-  "combined_sha256": "a1f68e5c07e13a5cc9f9616035c9ba3c142e89c7861685449ecff2c688cdee37",
+  "combined_sha256": "b020da9915490d9d1884c750cc179a1f60d1503bf3bfb9dfdb13a00927d5913d",
   "files_sha256": {
     "config/v2/live_strategy.yaml": "dd26fa58fc47e615948b63515a439d41e38f5dea3e885567604699745420047e",
     "config/v2/risk_limits.yaml": "45e3067d0fd471014ea063b8bd5a1e411d2ee12317ce46752081e3ee6c4afa92",
-    "config/v2/strategy_space.yaml": "2702218b5561aff69bfff0a9c1335e1c78358b7dedb1f3585b0b491a97e55224",
+    "config/v2/strategy_space.yaml": "8e98806da1ac6efdfd3d0741b9ea0b403ddca2ca4fa9a3d9b9c0820872b65afc",
     "scripts/scan_universe.py": "028de5fa0a6fc0ae2449eb24d89402c65e9a4857f460f402f4ed11efa3b55646",
     "src/core/config_v2.py": "0e339832d62d097973664ae47f609bfc208da498e78e1bd01d4cb0e3c046f76e",
     "src/core/costs.py": "120c5180a0a91e79f147d6a7b6c0e0dcf2911b3be9c0a6dfeb6c901ce51a192c",
     "src/core/governor_v2.py": "976118ad31f82d52f4de9527b71d02117c8c6e85155b2a1b594d41bdeb25419f",
     "src/core/live_engine_v2.py": "1c14b15453eaf085e39e0320b7c7a4a71dbd866960a28442501d0873f377edf1",
     "src/core/strategies.py": "cb665d25d23041aff4e8178c9af79fb054e5bf13313f9a54b9ea7fef70ebc9e7",
-    "src/core/universe_scanner.py": "3977fb045e0c7b700fc563f3f51b912bf732445d1dcaad186f98dc1766c90e6f"
+    "src/core/universe_scanner.py": "544ba80f1a29c0003a7d7106b888a5d72db5158bd9fe48bac4fe9203e60e4249"
   },
   "frozen_at": "2026-12-16",
   "judge_from": "2026-12-16",
-  "note": "V2 judged only on forward paper data from 2026-12-16. V1 holdout (config/holdout_manifest.json) is separate and untouched. Do not tune v2 on v1 holdout results and claim overlapping period as clean evidence.",
+  "note": "V2 judged only on forward paper data from 2026-12-16. V1 holdout (config/holdout_manifest.json) is separate and untouched. Do not tune v2 on v1 holdout results and claim overlapping period as clean evidence. Universe expanded to 92 candidates 2026-12-16 before any forward trades; manifest re-frozen same day.",
   "strategies": [
     {
       "allow_short": true,

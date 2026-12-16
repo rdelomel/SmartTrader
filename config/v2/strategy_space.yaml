@@ -61,10 +61,23 @@ dynamic_universe:
   min_bars: 220
   news_weight: 0.15              # hard cap; provider off unless configured
   news_provider: none            # pluggable hook; no paid APIs, no paywall scraping
+  # Expanded 2026-12-16 (Remi: look at more pairs/utilities/whatever).
+  # Only liquid instruments the existing brokers route: FX/metals via OANDA,
+  # stocks/ETFs/crypto via Alpaca. ETFs sit in 'stocks' (same broker, same
+  # caps) and deliberately overlap constituents (SPY/QQQ/sector ETFs vs
+  # mega-caps, GLD/SLV vs XAU/XAG): the scanner may pick either expression,
+  # top-8 + correlation/open-risk caps bound the combined exposure.
   candidates:
     forex: [EUR_USD, GBP_USD, USD_JPY, AUD_USD, USD_CAD, USD_CHF, NZD_USD,
-            EUR_GBP, EUR_JPY, GBP_JPY, AUD_JPY, EUR_AUD]
+            EUR_GBP, EUR_JPY, GBP_JPY, AUD_JPY, EUR_AUD, EUR_CHF, GBP_AUD,
+            GBP_CAD, AUD_CAD, AUD_NZD, NZD_JPY, CAD_JPY, EUR_CAD, USD_SGD,
+            USD_SEK]
     metals: [XAU_USD, XAG_USD]
-    crypto: [BTC/USD, ETH/USD, SOL/USD]
-    stocks: [SPY, QQQ, AAPL, MSFT, NVDA, AMZN, GOOGL, META, AVGO, JPM, V,
-             UNH, XOM, COST, HD, PG, MA, NFLX, AMD, CRM, ORCL, BAC, WMT, LLY]
+    crypto: [BTC/USD, ETH/USD, SOL/USD, XRP/USD, DOGE/USD, LINK/USD,
+             AVAX/USD, LTC/USD]
+    stocks: [SPY, QQQ, IWM, DIA, EEM, EFA, TLT, IEF,
+             XLE, XLF, XLK, XLV, XLU, XLI, XLP, XLY, GLD, SLV, USO, UNG, DBA,
+             AAPL, MSFT, NVDA, AMZN, GOOGL, META, AVGO, JPM, V, UNH, XOM,
+             COST, HD, PG, MA, NFLX, AMD, CRM, ORCL, BAC, WMT, LLY, TSLA,
+             CVX, ABBV, MRK, GS, CAT, GE, MCD, SBUX, MU, LIN, AMT, T, VZ,
+             NEE, DUK, SO]

@@ -50,3 +50,31 @@ def test_daily_scan_audit_log(tmp_path):
     sel = run_daily_scan(Provider(), space, current=['BBB'], audit_log=log)
     assert 'AAA' in sel['selected']
     assert open(log).read().count('\n') == 1
+
+
+def test_liquidity_normalised_within_class():
+    from src.core.universe_scanner import CandidateScore, normalise_liquidity
+    def cs(sym, ac, liq):
+        return CandidateScore(sym, ac, 0.0, 0.5, 0.5, liq, 0.0, 'r')
+    scores = [cs('SPY', 'stocks', 1.0), cs('NEE', 'stocks', 0.6),
+              cs('EUR_USD', 'forex', 0.7), cs('USD_SEK', 'forex', 0.7)]
+    normalise_liquidity(scores)
+    by = {s.symbol: s for s in scores}
+    assert by['SPY'].liquidity == 1.0 and by['NEE'].liquidity == 0.0
+    # Equal raw FX liquidity -> percentiles 0/1, not a class-wide penalty.
+    assert {by['EUR_USD'].liquidity, by['USD_SEK'].liquidity} == {0.0, 1.0}
+
+
+def test_v2_candidate_universe_expanded_and_clean():
+    import yaml
+    space = yaml.safe_load(open('config/v2/strategy_space.yaml'))
+    du = space['dynamic_universe']
+    assert du['top_n'] == 8 and du['max_turnover_per_day'] == 2
+    cand = du['candidates']
+    counts = {k: len(v) for k, v in cand.items()}
+    assert counts == {'forex': 22, 'metals': 2, 'crypto': 8, 'stocks': 60}
+    all_syms = [s for v in cand.values() for s in v]
+    assert len(all_syms) == len(set(all_syms)) == 92
+    for etf in ('IWM', 'DIA', 'XLU', 'XLE', 'GLD', 'USO', 'TLT'):
+        assert etf in cand['stocks']
+    assert {'NEE', 'DUK', 'SO'} <= set(cand['stocks'])  # utilities

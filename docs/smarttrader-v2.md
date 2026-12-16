@@ -43,7 +43,30 @@ accounts/state dirs if running both; do not tune v2 on v1 holdout results.
 ## Dynamic universe
 
 V2 is not a fixed symbol list. `config/v2/strategy_space.yaml` holds a broad
-candidate universe (12 FX, 2 metals, 3 crypto, 24 liquid US stocks).
+candidate universe of 92 instruments (expanded 2026-12-16 at Remi's request
+for more pairs/utilities/whatever; only liquid instruments the existing
+brokers route — FX/metals via OANDA, stocks/ETFs/crypto via Alpaca):
+
+- **22 FX**: 7 majors, crosses (EUR_GBP/JPY/AUD/CHF/CAD, GBP_JPY/AUD/CAD,
+  AUD_JPY/CAD/NZD, NZD_JPY, CAD_JPY) and USD_SGD, USD_SEK.
+- **2 metals**: XAU_USD, XAG_USD (OANDA spot; no platinum/palladium —
+  not reliably routed/priced in this stack).
+- **8 crypto**: BTC, ETH, SOL, XRP, DOGE, LINK, AVAX, LTC (Alpaca spot,
+  long only).
+- **60 stocks/ETFs**: index ETFs (SPY, QQQ, IWM, DIA, EEM, EFA), rates
+  (TLT, IEF), sector ETFs (XLE, XLF, XLK, XLV, XLU utilities, XLI, XLP,
+  XLY), commodity ETFs (GLD, SLV, USO, UNG, DBA) and 39 liquid large-caps
+  across sectors, incl. utilities NEE, DUK, SO.
+
+ETFs deliberately overlap constituents (SPY/QQQ/sector ETFs vs mega-caps,
+GLD/SLV vs XAU/XAG, TLT vs USD): the scanner may pick either expression of
+a view, while top-8 selection plus correlation/open-risk caps bound the
+combined exposure. Deliberately excluded: exotic FX (wide spreads),
+OANDA index/commodity CFDs (code routes only forex/metals to OANDA;
+index/commodity exposure comes via ETFs instead), leveraged/inverse ETFs,
+small-caps, options/futures, and BRK.B (broker/Yahoo symbol mismatch).
+Liquidity is ranked as a percentile within each asset class so raw
+dollar-volume cannot turn the scanner into a stocks-only picker.
 `scripts/scan_universe.py` runs the daily review: trend (EMA50/200 +
 momentum), volatility quality (ATR sweet spot), liquidity proxy (dollar
 volume), plus an optional news-sentiment tilt via a pluggable provider
