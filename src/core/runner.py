@@ -156,6 +156,14 @@ def main() -> None:
         log.error('Trade storage unavailable (%s); dashboard history disabled', e)
 
     cfg_dir = config_dir()
+    raw_cfg_dir = os.getenv('SMARTTRADER_CONFIG_DIR', '').strip()
+    if raw_cfg_dir and not os.path.isdir(cfg_dir):
+        # An explicitly configured directory that does not exist must never
+        # silently fall back to the frozen v1 portfolio.
+        raise SystemExit(
+            f'SMARTTRADER_CONFIG_DIR={raw_cfg_dir!r} resolved to {cfg_dir!r}, '
+            'which is not a directory; refusing to fall back to v1 config. '
+            'Use config/v2 for the v2 portfolio, or unset the variable for v1.')
     if is_v2_dir(cfg_dir):
         _live, limits, space, warnings = load_config_set(cfg_dir)
         for w in warnings:
@@ -166,8 +174,11 @@ def main() -> None:
         log.info('SmartTrader V2 config active from %s (paper unless live armed separately)', cfg_dir)
     else:
         engine = LiveEngine(brokers, storage=storage)
+        log.info('SmartTrader V1 config active from %s (SMARTTRADER_CONFIG_DIR=%r)',
+                 cfg_dir, raw_cfg_dir or None)
     app = _start_dashboard(storage, brokers)
-    log.info('SmartTrader v2 engine started with brokers: %s', ', '.join(brokers))
+    log.info('SmartTrader %s engine started with brokers: %s',
+             'v2' if is_v2_dir(cfg_dir) else 'v1', ', '.join(brokers))
 
     running = {'on': True}
 
@@ -200,4 +211,4 @@ def main() -> None:
             if not running['on']:
                 break
             time.sleep(1)
-    log.info('SmartTrader v2 engine stopped')
+    log.info('SmartTrader %s engine stopped', 'v2' if is_v2_dir(cfg_dir) else 'v1')

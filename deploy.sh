@@ -5,6 +5,14 @@
 # Usage (first time or any update):
 #   bash ~/SmartTrader/deploy.sh
 #
+# Local build (no registry pull, e.g. when GitHub Actions minutes are
+# exhausted and the Docker Hub image is stale):
+#   git pull
+#   docker build -f Dockerfile.nas -t rdelomel/smarttrader:latest .
+#   SKIP_PULL=1 bash deploy.sh        # or: bash deploy.sh --local
+# Without SKIP_PULL/--local, docker pull would overwrite the locally
+# built image with the stale registry one.
+#
 # Configs are ALWAYS refreshed from the image on each deploy so that
 # changes committed to the repo (trading_config.yaml etc.) take effect.
 # If you need local overrides, edit the files in $BASE_DIR/config/ AFTER
@@ -16,6 +24,13 @@ set -e
 BASE_DIR="/home/rdelomel/SmartTrader"
 IMAGE="rdelomel/smarttrader:latest"
 CONTAINER="smarttrader"
+SKIP_PULL="${SKIP_PULL:-0}"
+for arg in "$@"; do
+  case "$arg" in
+    --local|--skip-pull) SKIP_PULL=1 ;;
+    *) echo "❌ Unknown argument: $arg (expected --local)"; exit 1 ;;
+  esac
+done
 
 echo ""
 echo "🚀 SmartTrader Deploy"
@@ -43,17 +58,28 @@ else
   echo "ℹ️  No existing container found"
 fi
 
-# ── 4. Pull latest image ───────────────────────────────────────────────
-echo "📥 Pulling latest image..."
-docker pull "$IMAGE"
-echo "✅ Image up to date"
+# ── 4. Pull latest image (skipped for local builds) ────────────────────
+if [ "$SKIP_PULL" = "1" ]; then
+  echo "⏭️  SKIP_PULL=1 — using local image $IMAGE (no registry pull)"
+  if ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
+    echo "❌ ERROR: local image $IMAGE not found."
+    echo "   Build it first: docker build -f Dockerfile.nas -t $IMAGE ."
+    exit 1
+  fi
+else
+  echo "📥 Pulling latest image..."
+  docker pull "$IMAGE"
+  echo "✅ Image up to date"
+fi
 
-# ── 5. Extract configs from image (ALWAYS — applies repo config changes) ──
+# ── 5. Extract configs from image, recursively incl. config/v2/ ────────
+# (host config/ is mounted over /app/config, so anything not copied here,
+#  e.g. config/v2/live_strategy.yaml, would be hidden from the container)
 echo "📄 Refreshing configs from image..."
 docker run --rm \
   -v "$BASE_DIR/config:/output" \
   --entrypoint sh "$IMAGE" \
-  -c "cp /app/config/*.yaml /output/ && echo ok" \
+  -c "cp -r /app/config/. /output/ && echo ok" \
   && echo "✅ Configs refreshed" \
   || { echo "❌ Config extraction failed — check image and retry"; exit 1; }
 

@@ -22,6 +22,21 @@ def test_default_config_dir_is_v1():
     assert is_v2_dir('config/v2')
 
 
+def test_config_dir_casing_typo_still_selects_v2():
+    # Regression, 17 Dec 2026: the NAS .env had config/V2 (capital V).
+    # is_v2_dir was case-sensitive, so the runner silently fell back to the
+    # frozen v1 portfolio and the v2 engine never ran.
+    assert config_dir({'SMARTTRADER_CONFIG_DIR': 'config/V2'}) == os.path.join('config', 'v2')
+    assert is_v2_dir('config/V2')
+    assert is_v2_dir(os.path.join('config', 'v2') + os.sep)
+
+
+def test_config_dir_unknown_path_returned_unchanged_for_loud_failure():
+    # No case-insensitive match: return as given so the runner's
+    # isdir check refuses to start instead of falling back to v1.
+    assert config_dir({'SMARTTRADER_CONFIG_DIR': 'config/v9'}) == 'config/v9'
+
+
 def test_v2_configs_load_and_warn_on_gates():
     live, limits, space, warnings = _set()
     assert limits['account']['max_drawdown_halt_pct'] == 5.0

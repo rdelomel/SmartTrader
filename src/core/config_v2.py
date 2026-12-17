@@ -19,13 +19,48 @@ KNOWN_STRATEGY_KEYS = {'symbol', 'asset_class', 'strategy', 'timeframe',
                        'params', 'risk_pct', 'allow_short', 'probation', 'oos'}
 
 
+def _resolve_case_insensitive(path: str) -> str:
+    """Return `path` with each component matched to its on-disk casing.
+
+    Linux paths are case-sensitive, so SMARTTRADER_CONFIG_DIR=config/V2
+    does not name the config/v2 directory. Worse, the runner used to treat
+    any non-'v2' basename as v1, so that one capital letter silently ran
+    the frozen v1 portfolio instead of failing. Resolve each component
+    against the filesystem so a casing typo still finds the real directory;
+    a path with no case-insensitive match is returned unchanged so the
+    caller can fail loudly on it.
+    """
+    parts = os.path.normpath(path).split(os.sep)
+    resolved = os.sep if os.path.isabs(path) else ''
+    for part in parts:
+        if part in ('', '.'):
+            continue
+        candidate = os.path.join(resolved, part) if resolved else part
+        if os.path.exists(candidate):
+            resolved = candidate
+            continue
+        parent = resolved or '.'
+        try:
+            match = next((name for name in os.listdir(parent)
+                          if name.lower() == part.lower()), None)
+        except OSError:
+            match = None
+        if match is None:
+            return path
+        resolved = os.path.join(resolved, match) if resolved else match
+    return resolved or path
+
+
 def config_dir(env=None) -> str:
     env = os.environ if env is None else env
-    return env.get(ENV_VAR, '').strip() or DEFAULT_CONFIG_DIR
+    raw = env.get(ENV_VAR, '').strip()
+    if not raw:
+        return DEFAULT_CONFIG_DIR
+    return _resolve_case_insensitive(raw)
 
 
 def is_v2_dir(path: str) -> bool:
-    return os.path.basename(os.path.normpath(path)) == 'v2'
+    return os.path.basename(os.path.normpath(path)).lower() == 'v2'
 
 
 def config_paths(directory: str = None) -> Dict[str, str]:
