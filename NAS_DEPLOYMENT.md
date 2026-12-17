@@ -94,14 +94,20 @@ Open a browser: **http://YOUR-NAS-IP:8000**
 
 ## Keeping it updated
 
-The `watchtower` service in docker-compose checks for new images daily.
-For a manual update:
+The image is built locally on the NAS — there is no CI/registry image
+to wait for (the Docker publish workflow was retired after a stale
+registry image hid `config/v2/`). One command does git pull, local
+build, config refresh and restart:
+
 ```bash
-cd /volume1/docker/smarttrader
-git pull
-docker-compose down
-docker-compose up -d --build
+cd ~/SmartTrader
+bash deploy.sh
 ```
+
+Variants: `bash deploy.sh --no-pull` builds the source on disk;
+`bash deploy.sh --pull` is an explicit Docker Hub fallback (beware
+stale images); `bash deploy.sh --local` reuses the existing local
+image. `.env` and `data/` are never overwritten.
 
 ---
 

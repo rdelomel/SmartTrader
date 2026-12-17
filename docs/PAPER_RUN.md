@@ -5,8 +5,8 @@ Expect roughly 30-60 closed trades in 2 months. That is enough to catch a broken
 drawdown problem, not to prove a win rate.
 
 ## Start (once, from a flat account)
-1. Build machine: `git pull && docker build --no-cache -t rdelomel/smarttrader:latest . && docker push rdelomel/smarttrader:latest`
-   (deploy.sh copies `config/` out of the image, so config changes only arrive via a new image).
+1. No build machine or registry push needed: `deploy.sh` builds the image
+   locally on the NAS from `Dockerfile.nas` and copies `config/` out of it.
 2. Close every open position on both paper accounts (OANDA and Alpaca). Unmanaged positions have no
    stops and each one eats 0.5% of the open-risk budget.
 3. On the NAS, archive old state so peak equity and stats start fresh:
@@ -14,7 +14,7 @@ drawdown problem, not to prove a win rate.
    cd ~/SmartTrader && docker stop smarttrader
    mkdir -p data/archive_pre_run
    mv data/live_engine_events.jsonl data/live_engine_state.json data/governor_state_*.json data/equity_curve.jsonl data/archive_pre_run/ 2>/dev/null
-   git pull && bash deploy.sh
+   bash deploy.sh   # git pull + local build + restart
    ```
 4. Check `docker logs smarttrader --tail 30`: brokers `oanda, alpaca`, `config_loaded` with 7 strategies.
    Write down the start date and both account equities.
