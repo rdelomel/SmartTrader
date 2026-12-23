@@ -5,6 +5,7 @@ from typing import Dict, List, Optional
 from datetime import datetime
 import logging
 from .base_broker import BaseBroker, OrderSide, OrderType, OrderStatus
+from .http_resilience import resilient_session
 
 logger = logging.getLogger(__name__)
 
@@ -25,8 +26,9 @@ class AlpacaBroker(BaseBroker):
             'APCA-API-SECRET-KEY': api_secret,
             'Content-Type': 'application/json'
         }
-        self.session = requests.Session()
-        self.session.headers.update(self.headers)
+        # GET retry/backoff + default timeout (previously neither: a dropped
+        # connection surfaced immediately, and a hung socket hung forever).
+        self.session = resilient_session(self.headers)
 
     def connect(self) -> bool:
         """Connect to Alpaca and verify credentials."""
@@ -36,6 +38,7 @@ class AlpacaBroker(BaseBroker):
             account = response.json()
             if account.get('status') == 'ACTIVE':
                 self.connected = True
+                self.note_read_success()
                 logger.info("Connected to Alpaca")
                 return True
             logger.error(f"Alpaca account not active: {account.get('status')}")
@@ -59,7 +62,7 @@ class AlpacaBroker(BaseBroker):
     ):
         """Fetch OHLCV data from Alpaca."""
         import pandas as pd
-        if not self.ensure_connected():
+        if not self.ensure_connected() or not self.read_allowed():
             return pd.DataFrame()
         try:
             tf_map = {
@@ -121,15 +124,16 @@ class AlpacaBroker(BaseBroker):
             df = pd.DataFrame(rows)
             if not df.empty:
                 df.set_index('timestamp', inplace=True)
+            self.note_read_success()
             return df
         except Exception as e:
-            logger.error(f"Error fetching Alpaca historical data for {symbol}: {e}")
+            self.note_read_failure(f'Alpaca historical data {symbol}', e)
             import pandas as pd
             return pd.DataFrame()
 
     def get_current_price(self, symbol: str) -> float:
         """Get latest trade price for a symbol."""
-        if not self.ensure_connected():
+        if not self.ensure_connected() or not self.read_allowed():
             return 0.0
         try:
             is_crypto = '/' in symbol or (symbol.endswith('USD') and len(symbol) <= 7)
@@ -141,20 +145,22 @@ class AlpacaBroker(BaseBroker):
                 response.raise_for_status()
                 data = response.json()
                 trade = data.get('trades', {}).get(alpaca_symbol, {})
+                self.note_read_success()
                 return float(trade.get('p', 0))
             else:
                 url = f"https://data.alpaca.markets/v2/stocks/{symbol}/trades/latest"
                 response = self.session.get(url)
                 response.raise_for_status()
                 data = response.json()
+                self.note_read_success()
                 return float(data.get('trade', {}).get('p', 0))
         except Exception as e:
-            logger.error(f"Error fetching current price for {symbol}: {e}")
+            self.note_read_failure(f'Alpaca current price {symbol}', e)
             return 0.0
 
     def get_quote(self, symbol: str) -> Dict:
         """Live bid/ask for pre-trade spread checks."""
-        if not self.ensure_connected():
+        if not self.ensure_connected() or not self.read_allowed():
             return {}
         try:
             if '/' in symbol or (symbol.endswith('USD') and len(symbol) <= 7):
@@ -169,9 +175,10 @@ class AlpacaBroker(BaseBroker):
                     f'https://data.alpaca.markets/v2/stocks/{symbol}/quotes/latest')
                 response.raise_for_status()
                 quote = response.json().get('quote', {})
+            self.note_read_success()
             return {'bid': float(quote.get('bp', 0) or 0), 'ask': float(quote.get('ap', 0) or 0)}
         except Exception as e:
-            logger.error(f"Error fetching Alpaca quote for {symbol}: {e}")
+            self.note_read_failure(f'Alpaca quote {symbol}', e)
             return {}
 
     def get_account_balance(self) -> Dict:
@@ -185,6 +192,8 @@ class AlpacaBroker(BaseBroker):
         """
         if not self.ensure_connected():
             return {'balance': 0.0, 'equity': 0.0}
+        if not self.read_allowed():
+            return self.cached_balance({'balance': 0.0, 'equity': 0.0})
         try:
             response = self.session.get(f"{self.base_url}/v2/account")
             response.raise_for_status()
@@ -194,17 +203,18 @@ class AlpacaBroker(BaseBroker):
             _portfolio_value = float(account.get('portfolio_value', 0))
             _equity = float(account.get('equity', 0))
             _total = _portfolio_value or _equity  # prefer portfolio_value; fall back to equity
-            return {
+            self.note_read_success()
+            return self.cache_balance({
                 'balance': _total,
                 'equity': _total,
                 'buying_power': float(account.get('buying_power', 0)),
                 'portfolio_value': _portfolio_value,
                 'currency': 'USD',
                 'account_id': account.get('account_number') or account.get('id'),
-            }
+            })
         except Exception as e:
-            logger.error(f"Error fetching Alpaca account balance: {e}")
-            return {'balance': 0.0, 'equity': 0.0}
+            self.note_read_failure('Alpaca account balance', e)
+            return self.cached_balance({'balance': 0.0, 'equity': 0.0})
 
     def place_order(
         self,
@@ -290,7 +300,9 @@ class AlpacaBroker(BaseBroker):
             return False
 
     def get_open_positions(self) -> List[Dict]:
-        """Get open positions."""
+        """Get open positions (last-good list during an outage, never fake-flat)."""
+        if not self.read_allowed():
+            return self.cached_positions()
         try:
             response = self.session.get(f"{self.base_url}/v2/positions")
             response.raise_for_status()
@@ -312,13 +324,16 @@ class AlpacaBroker(BaseBroker):
                     'unrealized_pnl': unrealized_pl,
                     'market_value': market_value
                 })
-            return positions
+            self.note_read_success()
+            return self.cache_positions(positions)
         except Exception as e:
-            logger.error(f"Error fetching open positions from Alpaca: {e}")
-            return []
+            self.note_read_failure('Alpaca open positions', e)
+            return self.cached_positions()
 
     def get_orders(self, status: Optional[str] = None, limit: int = 50) -> List[Dict]:
         """Get orders from Alpaca (filled, pending, open, etc.)."""
+        if not self.read_allowed():
+            return []
         try:
             url = f"{self.base_url}/v2/orders"
             params = {'limit': limit}
@@ -356,13 +371,16 @@ class AlpacaBroker(BaseBroker):
                     'filled_at': order.get('filled_at'),
                     'updated_at': order.get('updated_at')
                 })
+            self.note_read_success()
             return orders
         except Exception as e:
-            logger.error(f"Error fetching orders from Alpaca: {e}")
+            self.note_read_failure('Alpaca orders', e)
             return []
 
     def get_order_status(self, order_id: str) -> Dict:
         """Get order status."""
+        if not self.read_allowed():
+            return {'order_id': order_id, 'status': OrderStatus.UNKNOWN, 'filled_quantity': 0, 'price': 0.0}
         try:
             response = self.session.get(f"{self.base_url}/v2/orders/{order_id}")
             response.raise_for_status()
@@ -388,7 +406,7 @@ class AlpacaBroker(BaseBroker):
                 'price': fill_price
             }
         except Exception as e:
-            logger.error(f"Error getting Alpaca order status for {order_id}: {e}")
+            self.note_read_failure('Alpaca order status', e)
             return {'order_id': order_id, 'status': OrderStatus.UNKNOWN, 'filled_quantity': 0, 'price': 0.0}
 
     def close_position(self, symbol: str, side: Optional[OrderSide] = None) -> bool:
@@ -417,14 +435,17 @@ class AlpacaBroker(BaseBroker):
         # Crypto symbols contain '/' (e.g. BTC/USD) — always open
         if '/' in symbol:
             return True
+        if not self.read_allowed():
+            return False
         try:
             response = self.session.get(f"{self.base_url}/v2/clock")
             response.raise_for_status()
             clock = response.json()
+            self.note_read_success()
             return bool(clock.get('is_open', False))
         except Exception as e:
-            logger.error(f"Error checking market open status: {e}")
-            return True  # Default to open on error
+            self.note_read_failure('Alpaca market clock', e)
+            return False  # Unknown during an outage: do not trade blind
 
     def check_liquidity(self, symbol: str, order_size: float) -> Dict:
         """Estimate liquidity for an Alpaca symbol."""

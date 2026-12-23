@@ -1,13 +1,12 @@
 """OANDA API implementation for forex trading"""
 
 import requests
-from requests.adapters import HTTPAdapter
-from urllib3.util.retry import Retry
 import time
 from typing import Dict, List, Optional
 from datetime import datetime
 import logging
 from .base_broker import BaseBroker, OrderSide, OrderType, OrderStatus
+from .http_resilience import resilient_session
 
 logger = logging.getLogger(__name__)
 
@@ -24,15 +23,10 @@ class OANDABroker(BaseBroker):
         self.is_paper = self.testnet  # DEMO / practice account — never treat as funded live
         environment = self.environment
         self.base_url = 'https://api-fxpractice.oanda.com' if environment == 'practice' else 'https://api-fxtrade.oanda.com'
-        self.session = requests.Session()
-        # OANDA's practice API intermittently answers valid requests with 401/502/503/504.
-        # Retry reads (GET) only; orders are POST/PUT and must never be replayed automatically.
-        retry = Retry(total=4, backoff_factor=0.5, status_forcelist=(401, 502, 503, 504),
-                      allowed_methods=frozenset(['GET']), raise_on_status=False)
-        adapter = HTTPAdapter(max_retries=retry)
-        self.session.mount('https://', adapter)
-        self.session.mount('http://', adapter)
-        self.session.headers.update({
+        # Retry reads (GET) only, incl. Cloudflare 520/522/524 which the
+        # practice API returned all day 2026-12-20; orders are POST/PUT and
+        # must never be replayed automatically. Default timeout on every call.
+        self.session = resilient_session({
             'Authorization': f'Bearer {api_key}',
             'Content-Type': 'application/json',
             'Accept-Datetime-Format': 'RFC3339'
@@ -69,6 +63,7 @@ class OANDABroker(BaseBroker):
                     self.account_id = accounts[0]['id']
                     logger.info(f"Auto-detected OANDA account ID: {self.account_id}")
                 self.connected = True
+                self.note_read_success()
                 logger.info("Connected to OANDA")
                 return True
             except Exception as e:
@@ -95,7 +90,7 @@ class OANDABroker(BaseBroker):
     ):
         """Fetch OHLCV data from OANDA."""
         import pandas as pd
-        if not self.ensure_connected():
+        if not self.ensure_connected() or not self.read_allowed():
             return pd.DataFrame()
         try:
             gran_map = {
@@ -147,15 +142,16 @@ class OANDABroker(BaseBroker):
             df = pd.DataFrame(rows)
             if not df.empty:
                 df.set_index('timestamp', inplace=True)
+            self.note_read_success()
             return df
         except Exception as e:
-            logger.error(f"Error fetching OANDA historical data for {symbol}: {e}")
+            self.note_read_failure(f'OANDA historical data {symbol}', e)
             import pandas as pd
             return pd.DataFrame()
 
     def get_current_price(self, symbol: str) -> float:
         """Get current bid/ask midpoint for a symbol."""
-        if not self.ensure_connected():
+        if not self.ensure_connected() or not self.read_allowed():
             return 0.0
         try:
             symbol = self._to_oanda_fmt(symbol)
@@ -169,14 +165,15 @@ class OANDABroker(BaseBroker):
             price = prices[0]
             bid = float(price.get('bids', [{}])[0].get('price', 0))
             ask = float(price.get('asks', [{}])[0].get('price', 0))
+            self.note_read_success()
             return (bid + ask) / 2.0
         except Exception as e:
-            logger.error(f"Error fetching current price for {symbol}: {e}")
+            self.note_read_failure(f'OANDA current price {symbol}', e)
             return 0.0
 
     def get_quote(self, symbol: str) -> Dict:
         """Live bid/ask for pre-trade spread checks."""
-        if not self.ensure_connected():
+        if not self.ensure_connected() or not self.read_allowed():
             return {}
         try:
             symbol = self._to_oanda_fmt(symbol)
@@ -188,31 +185,41 @@ class OANDABroker(BaseBroker):
             if not prices:
                 return {}
             price = prices[0]
+            self.note_read_success()
             return {'bid': float(price.get('bids', [{}])[0].get('price', 0)),
                     'ask': float(price.get('asks', [{}])[0].get('price', 0))}
         except Exception as e:
-            logger.error(f"Error fetching OANDA quote for {symbol}: {e}")
+            self.note_read_failure(f'OANDA quote {symbol}', e)
             return {}
 
     def _get_account_details(self) -> Optional[Dict]:
-        """Fetch full account details from OANDA."""
+        """Fetch full account details from OANDA.
+
+        None means unavailable (circuit open or fetch failed); callers serve
+        last-good balance/positions rather than zeros/[].
+        """
+        if not self.read_allowed():
+            return None
         try:
             response = self.session.get(f"{self.base_url}/v3/accounts/{self.account_id}")
             response.raise_for_status()
-            return response.json().get('account', {})
+            account = response.json().get('account', {})
+            self.note_read_success()
+            return account
         except Exception as e:
-            logger.error(f"Error fetching OANDA account details: {e}")
+            self.note_read_failure('OANDA account details', e)
             return None
 
     def get_account_balance(self) -> Dict[str, float]:
         """Get account balance and margin info."""
         if not self.ensure_connected():
             return {'balance': 0.0, 'equity': 0.0, 'margin_used': 0.0, 'margin_available': 0.0}
+        zero = {'balance': 0.0, 'equity': 0.0, 'margin_used': 0.0, 'margin_available': 0.0}
         try:
             account = self._get_account_details()
             if not account:
-                return {'balance': 0.0, 'equity': 0.0, 'margin_used': 0.0, 'margin_available': 0.0}
-            return {
+                return self.cached_balance(zero)
+            return self.cache_balance({
                 'balance': float(account.get('balance', 0)),
                 'equity': float(account.get('NAV', 0)),
                 'margin_used': float(account.get('marginUsed', 0)),
@@ -220,10 +227,10 @@ class OANDABroker(BaseBroker):
                 'unrealized_pnl': float(account.get('unrealizedPL', 0)),
                 'currency': account.get('currency', 'USD'),
                 'account_id': self.account_id,
-            }
+            })
         except Exception as e:
-            logger.error(f"Error fetching OANDA account balance: {e}")
-            return {'balance': 0.0, 'equity': 0.0, 'margin_used': 0.0, 'margin_available': 0.0}
+            self.note_read_failure('OANDA account balance', e)
+            return self.cached_balance(zero)
 
     def place_order(
         self,
@@ -368,7 +375,7 @@ class OANDABroker(BaseBroker):
         """
         account = self._get_account_details()
         if not account:
-            return []
+            return self.cached_positions()
 
         def implied_price(instrument: str, entry: float, pnl_usd: float, units: float, direction: int) -> float:
             if units <= 0 or entry <= 0:
@@ -430,9 +437,11 @@ class OANDABroker(BaseBroker):
                     pos['broker_trade_id'] = extra['trade_id']
                 pos['raw'] = {**pos, **extra}
         except Exception as e:
-            logger.warning(f"Could not enrich OANDA positions with SL/TP: {e}")
+            # Positions are still usable without SL/TP enrichment; this must
+            # not count against the circuit or flood the log during an outage.
+            logger.debug(f"Could not enrich OANDA positions with SL/TP: {e}")
 
-        return positions
+        return self.cache_positions(positions)
 
     def _open_trade_exits(self) -> Dict:
         """Map (instrument, side) -> stop_loss / take_profit from open trades."""
@@ -498,6 +507,8 @@ class OANDABroker(BaseBroker):
 
     def get_order_status(self, order_id: str) -> Dict:
         """Get order status."""
+        if not self.read_allowed():
+            return {'order_id': order_id, 'status': OrderStatus.UNKNOWN, 'filled_quantity': 0, 'price': 0.0}
         try:
             response = self.session.get(f"{self.base_url}/v3/accounts/{self.account_id}/orders/{order_id}")
             response.raise_for_status()
@@ -514,7 +525,7 @@ class OANDABroker(BaseBroker):
                 'price': float(order.get('price', 0.0) or 0.0)
             }
         except Exception as e:
-            logger.error(f"Error getting OANDA order status for {order_id}: {e}")
+            self.note_read_failure('OANDA order status', e)
             return {'order_id': order_id, 'status': OrderStatus.UNKNOWN, 'filled_quantity': 0, 'price': 0.0}
 
     def close_position(self, symbol: str, side: Optional[OrderSide] = None) -> bool:
@@ -561,6 +572,8 @@ class OANDABroker(BaseBroker):
 
     def is_market_open(self, symbol: str) -> bool:
         """Check whether the forex market is currently open for a symbol."""
+        if not self.read_allowed():
+            return False
         try:
             symbol = self._to_oanda_fmt(symbol)
             url = f"{self.base_url}/v3/accounts/{self.account_id}/pricing"
@@ -572,10 +585,11 @@ class OANDABroker(BaseBroker):
                 return False
             status = prices[0].get('status', 'tradeable')
             tradeable = prices[0].get('tradeable', True)
+            self.note_read_success()
             return tradeable and status == 'tradeable'
         except Exception as e:
-            logger.error(f"Error checking market open status for {symbol}: {e}")
-            return True  # Default to open on error
+            self.note_read_failure(f'OANDA market-open {symbol}', e)
+            return False  # Unknown during an outage: do not trade blind
 
     def check_liquidity(self, symbol: str, order_size: float) -> Dict:
         """Estimate liquidity for a forex symbol."""
@@ -603,7 +617,7 @@ class OANDABroker(BaseBroker):
 
     def get_open_orders(self) -> List[Dict]:
         """Get all pending orders from OANDA."""
-        if not self.ensure_connected():
+        if not self.ensure_connected() or not self.read_allowed():
             return []
         try:
             url = f"{self.base_url}/v3/accounts/{self.account_id}/orders"
@@ -622,9 +636,10 @@ class OANDABroker(BaseBroker):
                     'order_type': order.get('type', 'MARKET').lower(),
                     'created_at': order.get('createTime'),
                 })
+            self.note_read_success()
             return orders
         except Exception as e:
-            logger.error(f"Error fetching open orders from OANDA: {e}")
+            self.note_read_failure('OANDA open orders', e)
             return []
 
     def get_positions(self) -> List[Dict]:

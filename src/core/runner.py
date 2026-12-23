@@ -141,6 +141,10 @@ def main() -> None:
 
     load_dotenv()
     logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s %(name)s: %(message)s')
+    # urllib3 logs a WARNING for every retry attempt; during a broker outage
+    # that is most of the log. Broker clients log the failure itself once,
+    # throttled, with the circuit-breaker state (see base_broker).
+    logging.getLogger('urllib3.connectionpool').setLevel(logging.ERROR)
     os.makedirs('data', exist_ok=True)
 
     brokers = build_brokers()

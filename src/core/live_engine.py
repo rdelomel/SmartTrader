@@ -177,6 +177,20 @@ def market_open(asset_class: str, brokers: Dict, now: datetime) -> bool:
     return not (wd == 5 or (wd == 4 and h >= 21) or (wd == 6 and h < 22))
 
 
+def history_fetch_allowed(asset_class: str, now: datetime) -> bool:
+    """Whether refetching bars can possibly yield a new closed bar.
+
+    Weekend refetches of forex/metals/stocks only re-download the same
+    Friday bars (and, during a broker outage, generate error spam).
+    Crypto trades 24/7. Pure time check: no broker call.
+    """
+    if asset_class == 'crypto':
+        return True
+    if asset_class == 'stocks':
+        return now.weekday() < 5
+    return market_open(asset_class, {}, now)
+
+
 class LiveEngine:
     def __init__(self, brokers: Dict, storage=None, provider=None, config_path: str = LIVE_PATH,
                  state_path: str = STATE_PATH, event_log: str = EVENT_LOG,
@@ -428,6 +442,8 @@ class LiveEngine:
             fetched = self.state.last_fetch.get(sym)
             if fetched and pd.Timestamp(fetched) + REFETCH_EVERY[tf] > now_naive:
                 continue
+            if not history_fetch_allowed(entry['asset_class'], now):
+                continue  # market closed: no new bar exists to fetch
             self.state.last_fetch[sym] = now_naive.isoformat()
             try:
                 df = self.provider.load(sym, entry['asset_class'], tf, LIVE_HISTORY_YEARS[tf])

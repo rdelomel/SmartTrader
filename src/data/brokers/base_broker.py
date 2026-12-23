@@ -4,8 +4,11 @@ from abc import ABC, abstractmethod
 from typing import Dict, List, Optional, Tuple
 from datetime import datetime
 from enum import Enum
+import copy
 import time
 import logging
+
+from .http_resilience import CircuitBreaker, redact_error
 
 logger = logging.getLogger(__name__)
 
@@ -57,6 +60,71 @@ class BaseBroker(ABC):
         self.connected = False
         self._reconnect_count = 0
         self._last_connect_attempt: Optional[datetime] = None
+        # Outage handling: stop polling a dead broker (circuit breaker),
+        # serve last-good balance/positions instead of zeros/[] (which look
+        # like a flat, empty account), and log a failure once, then at most
+        # every FAILURE_LOG_EVERY seconds with a suppressed count.
+        self._circuit = CircuitBreaker()
+        self._last_good_balance: Optional[Dict] = None
+        self._last_good_positions: Optional[List[Dict]] = None
+        self._failure_logged_at: Dict[str, float] = {}
+        self._failure_suppressed: Dict[str, int] = {}
+
+    FAILURE_LOG_EVERY = 900.0  # seconds between repeat failure logs per context
+
+    # ── Read outage handling (shared by all subclasses) ─────────────────────
+
+    def read_allowed(self) -> bool:
+        """False while the circuit breaker is open: skip the poll entirely."""
+        return self._circuit.allow()
+
+    def note_read_success(self) -> None:
+        if self._circuit.record_success():
+            logger.info('[%s] broker reads recovered; circuit closed', type(self).__name__)
+        self._failure_suppressed.clear()
+        self._failure_logged_at.clear()
+
+    def note_read_failure(self, context: str, exc: object) -> None:
+        opened = self._circuit.record_failure()
+        now = time.monotonic()
+        last = self._failure_logged_at.get(context, 0.0)
+        if not opened and now - last < self.FAILURE_LOG_EVERY:
+            self._failure_suppressed[context] = self._failure_suppressed.get(context, 0) + 1
+            return
+        suppressed = self._failure_suppressed.pop(context, 0)
+        self._failure_logged_at[context] = now
+        secrets = [getattr(self, 'account_id', None), getattr(self, 'api_key', None),
+                   getattr(self, 'api_secret', None)]
+        logger.error('[%s] %s failed (%d consecutive%s): %s%s',
+                     type(self).__name__, context, self._circuit.consecutive_failures,
+                     f'; circuit open, next probe in {self._circuit.seconds_remaining():.0f}s'
+                     if opened else '',
+                     redact_error(exc, secrets),
+                     f' [{suppressed} similar suppressed]' if suppressed else '')
+
+    def cache_balance(self, balance: Dict) -> Dict:
+        self._last_good_balance = copy.deepcopy(balance)
+        return balance
+
+    def cached_balance(self, fallback: Dict) -> Dict:
+        """Last-good balance during an outage, else the caller's fallback."""
+        if self._last_good_balance is not None:
+            return copy.deepcopy(self._last_good_balance)
+        return fallback
+
+    def cache_positions(self, positions: List[Dict]) -> List[Dict]:
+        self._last_good_positions = copy.deepcopy(positions)
+        return positions
+
+    def cached_positions(self) -> List[Dict]:
+        """Last-good positions during an outage ([] only if never fetched).
+
+        Returning [] on a failed fetch is indistinguishable from flat and
+        can make reconciliation record positions as closed at the broker.
+        """
+        if self._last_good_positions is not None:
+            return copy.deepcopy(self._last_good_positions)
+        return []
 
     # ── Abstract interface ────────────────────────────────────────────────────
 
